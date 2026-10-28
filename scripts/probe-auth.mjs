@@ -11,9 +11,12 @@
 // 桥接生产代码当时修好了，但这几个探针没跟上 —— 它们在 0.1.7/0.2.0 上一律 401，
 // 等于「诊断工具本身坏了」，而没人会注意到（探针不是回归套件的一部分）。
 //
-// 现在统一走与生产代码同一条路：用 `~/.dsh/.credentials.yaml` 里**持久化**的
+// 现在统一走与生产代码同一条路：用 `$DSH_HOME/.credentials.yaml` 里**持久化**的
 // `client-connection/browser-session` 签名密钥离线铸造会话 Cookie
 // （见 src/dsh-client.js 的 discoverDshSessionCookie）。
+//
+// home 不再假设是 ~/.dsh：本机 3080 实例跑在 `<kit>/dsh-data`（密钥与
+// ~/.dsh 不同）。resolveDshHomeForServer() 逐个候选试铸 Cookie，谁能过 /api 用谁。
 //
 // 另外：探针的工作区一律建在**系统临时目录**。`state/` 被 scripts/harden-state-acl.mjs
 // 收紧了 ACL（去掉继承 ⇒ 沙箱进程的能力 SID 不在 ACL 里），在 DSH 沙箱里跑探针时
@@ -22,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { discoverDshSessionCookie } from '../src/dsh-client.js';
+import { resolveDshHomeForServer } from './dsh-server-home.mjs';
 
 export const PROBE_BASE = process.env.DSH_BASE_URL || 'http://127.0.0.1:3080';
 
@@ -29,20 +33,22 @@ export const PROBE_BASE = process.env.DSH_BASE_URL || 'http://127.0.0.1:3080';
  * 取得一个可用的会话 Cookie。
  *
  * 顺序：`DSH_PROBE_COOKIE` 环境变量 → argv[2]（显式 launch token，向后兼容旧用法）
- * → 用本机签名密钥离线铸造。
+ * → 用本机签名密钥离线铸造（home 实测定位，见文件头）。
  *
  * @param options.base - DSH 基址。
- * @returns Cookie 串。
+ * @returns {Promise<string>} Cookie 串。
  * @throws 三种手段都拿不到时抛错，并说明各自失败的原因。
  */
-export function probeCookie({ base = PROBE_BASE } = {}) {
+export async function probeCookie({ base = PROBE_BASE } = {}) {
   const explicit = process.env.DSH_PROBE_COOKIE;
   if (explicit) return explicit;
-  const minted = discoverDshSessionCookie(base);
-  if (minted) return minted;
+  const { home, tried } = await resolveDshHomeForServer(base);
+  if (home) {
+    const minted = discoverDshSessionCookie(base);
+    if (minted) return minted;
+  }
   throw new Error(
-    `无法为 ${base} 取得会话 Cookie：读不到 ${path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), '.credentials.yaml')} `
-    + '里的 client-connection/browser-session 签名密钥（DSH 是否正在运行？DSH_HOME 是否指向真正的 .dsh？）。'
+    `无法为 ${base} 取得会话 Cookie：候选 DSH_HOME 都没通过鉴权（${tried.join('；') || '无候选'}）。`
     + '也可以设 DSH_PROBE_COOKIE 直接给一个 Cookie。'
   );
 }

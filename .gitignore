@@ -56,3 +56,22 @@ docs/private/
 .vscode/
 .DS_Store
 Thumbs.db
+
+# Optional top-up browser state and generated payment images
+/src/topup-qr/.profile/
+/src/topup-qr/qr-*.png
+/src/topup-qr/profile/
+/src/topup-qr/out/
+/src/data/trendy-memes/
+/src/topup-qr/runtime/_open-site.mjs
+/src/topup-qr/runtime/_probe-*.mjs
+
+# Machine-specific account migration and diagnostic scripts
+/scripts/cutover-at-2300.ps1
+/scripts/cutover-groups.mjs
+/scripts/enable-groups-preset.mjs
+/scripts/migrate-group-roles.mjs
+/scripts/rollback-groups.mjs
+/scripts/register-cutover-task.ps1
+/scripts/test-cutover-task.ps1
+/scripts/recall-audit.mjs

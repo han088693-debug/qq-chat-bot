@@ -5,7 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { dshModulesDir } from './dsh-modules.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // 夹具放系统临时目录，**不要**放仓库的 state/：harden-state-acl.mjs 会把 state/ 的
@@ -88,7 +87,9 @@ console.log(`${hasBareArray ? '❌' : '✅'} 无独立成行的空数组 []`);
 if (hasBareArray) failed += 1;
 
 // 断言 4：YAML 可解析且顶层是数组
-const YAML = await import(pathToFileURL(path.join(dshModulesDir(), 'js-yaml/index.js')).href);
+// js-yaml 用仓库自己的（真实依赖 ^4.3.2）：DSH 的副本在 app.asar 里，普通 Node 读不到，
+// 而本测试的语义是「解析 setup-dsh 写出的 patch」，与哪个拷贝无关。
+const YAML = await import('js-yaml');
 const yaml = YAML.default ?? YAML;
 let doc;
 try { doc = yaml.load(finalPatch); } catch (e) {

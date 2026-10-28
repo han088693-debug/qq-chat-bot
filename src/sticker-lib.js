@@ -361,6 +361,51 @@ export function buildStickerContext(entries, max = 8, options = {}) {
   return `${header}\n${lines.join('\n')}\n${footer}`;
 }
 
+// 私聊「语境预筛」（2026-10-27）：私聊不再每轮背 24 张全表（2200+ 字），只挑 3~4 张
+// 跟对方最后一句对得上的，md5 / ext: 直接能当 stickerId 用；其余用 qq_list_stickers 搜。
+export function buildStickerPrefilter(entries, query = '', max = 4, options = {}) {
+  const list = (Array.isArray(entries) ? entries : []).map(normalizeStickerEntry).filter(Boolean);
+  const external = (Array.isArray(options.external) ? options.external : [])
+    .filter((e) => e && e.id)
+    .map((e) => ({
+      id: String(e.id).trim(),
+      caption: sanitizeStickerText(e?.caption || e?.title || '', 80),
+      mood: sanitizeStickerText(e?.promptMood || '', 12)
+    }));
+  if (!list.length && !external.length) return '';
+  const limit = Math.max(1, Math.min(6, Number(max) || 4));
+  const clean = String(query || '').replace(/[\s\p{P}]/gu, '').toLowerCase();
+  const grams = [...new Set(Array.from({ length: Math.max(0, clean.length - 1) }, (_, i) => clean.slice(i, i + 2)))];
+  const score = (hay) => {
+    const h = String(hay || '').toLowerCase();
+    if (!grams.length) return 0;
+    return grams.reduce((n, g) => n + (h.includes(g) ? 1 : 0), 0);
+  };
+  const labelOf = (e) => e.localNote || e.desc || e.usage || '';
+  const rank = list
+    .map((e) => ({
+      e,
+      s: score([e.desc, e.localNote, e.usage, ...(e.tags || [])].join(' ')),
+      v: (e.localNote || (Array.isArray(e.tags) && e.tags.length)) ? 1 : 0,
+      u: Number(e.useCount) || 0
+    }))
+    .filter((x) => x.s > 0 || x.v)
+    .sort((a, b) => (b.s - a.s) || (b.v - a.v) || (a.u - b.u))
+    .slice(0, limit);
+  const lines = rank
+    .filter(({ e }) => String(labelOf(e)).trim())
+    .map(({ e }) => {
+      const tag = e.tags?.length ? ` [${e.tags.slice(0, 3).join('/')}]` : '';
+      return `- ${sanitizeStickerText(labelOf(e), 26)}${tag} · md5:${e.md5 || e.id}`;
+    });
+  for (const e of external.slice(0, 1)) {
+    if (lines.length > limit) break;
+    lines.push(`- ${e.mood ? `${e.mood}｜` : ''}${e.caption} · ${e.id}`);
+  }
+  if (!lines.length) return '';
+  return `【这会儿能配的表情】对得上就这几张，md5 / ext: 直接当 stickerId：\n${lines.join('\n')}\n对不上就别硬发；想用别的用 qq_list_stickers(query/emotion) 搜。`;
+}
+
 // 二代仿真模式下的“真人发表情包”策略提示。
 // 这是软策略：AI 仍自主判断是否使用，桥接不强制。
 export function buildStickerStrategyHint() {

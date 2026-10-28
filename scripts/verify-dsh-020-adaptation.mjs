@@ -30,13 +30,22 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import { dshModulesDir } from './dsh-modules.mjs';
+import { dshModulesDir, ensureElectronRuntime } from './dsh-modules.mjs';
 import { discoverDshSessionCookie, NodeApiClient, unwrap } from '../src/dsh-client.js';
+import { resolveDshHomeForServer } from './dsh-server-home.mjs';
 
 const ROOT = process.cwd();
+// 0.2.1-rc.3 起 DSH 模块在 app.asar 里：普通 Node 读不到，改用 DSH 自带 Electron
+// 重跑本脚本（可能不返回）。必须放在下面按路径 import DSH 模块之前。
+ensureElectronRuntime();
 const DSH_MODULES = dshModulesDir();
-const DSH_HOME = path.join(os.homedir(), '.dsh');
 const BASE = process.env.DSH_BASE_URL || 'http://127.0.0.1:3080';
+
+// DSH_HOME 由 scripts/dsh-server-home.mjs 实测定位（3080 实例的 home 是
+// <kit>/dsh-data，桌面实例才是 ~/.dsh；两家密钥不同）。
+const homeProbe = await resolveDshHomeForServer(BASE);
+// 找不到时退回 ~/.dsh，让后面的断言显式失败并带上「试过哪些」，而不是在 fetch 处抛 JSON 解析错。
+const DSH_HOME = homeProbe.home || path.join(os.homedir(), '.dsh');
 
 let pass = 0, fail = 0;
 const results = [];
@@ -53,7 +62,9 @@ function skip(label, why) {
 
 // ── 1. 仓库侧：preset persona schema ────────────────────────────────────────
 const persona = await import(pathToFileURL(path.join(DSH_MODULES, '@deepseek-ai/dsh-persona/lib/index.js')).href);
-const YAML = await import(pathToFileURL(path.join(DSH_MODULES, 'js-yaml/index.js')).href);
+// YAML 解析用仓库自己的 js-yaml（真实依赖）：DSH 的副本在 app.asar 里，
+// 普通 Node 读不到；本处只关心 patch 结构，与解析器拷贝无关。
+const YAML = await import('js-yaml');
 const yaml = YAML.default ?? YAML;
 
 let oldRejected = false;
@@ -123,33 +134,58 @@ const GUARD_020_NAMES = [
   'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
 ];
+// 0.2.1-rc.3（2026-10-25 对账）新增的危险语义名字：本机 shell/pty、跨会话读历史、worktree、插件市场。
+const GUARD_021_RC3_NAMES = [
+  'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal',
+  'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
+  'create_worktree', 'plugin_market',
+];
 const guardMod = await import(pathToFileURL(canonicalGuardPath).href);
 const guardNames = new Set(guardMod.RESTRICTED_TOOL_NAMES ?? []);
-const missingFromGuard = GUARD_020_NAMES.filter((n) => !guardNames.has(n));
-check('守卫已覆盖 0.2.0 新增的危险工具名', missingFromGuard.length === 0, missingFromGuard.join(', ') || `${guardNames.size} 个名字`);
+const missingFromGuard = [...GUARD_020_NAMES, ...GUARD_021_RC3_NAMES].filter((n) => !guardNames.has(n));
+check('守卫已覆盖 0.2.0 / 0.2.1-rc.3 新增的危险工具名', missingFromGuard.length === 0, missingFromGuard.join(', ') || `${guardNames.size} 个名字`);
+// 历史兼容项：可选插件工具 / 旧版 DSH 才有（rc.3 把 subagent_codex/claude_code 合并成通用 subagent）。
+// 它们允许在当前安装里不存在，但必须显式登记——「为测试变绿而删名单」正是要防的退化。
+const legacyNames = new Set(guardMod.LEGACY_OPTIONAL_TOOL_NAMES ?? []);
+check('守卫导出了历史兼容名单 LEGACY_OPTIONAL_TOOL_NAMES', legacyNames.size > 0, `${legacyNames.size} 个名字`);
+check('历史兼容名单里的名字仍在禁止名单里（没有被悄悄删掉）',
+  [...legacyNames].every((n) => guardNames.has(n)),
+  [...legacyNames].filter((n) => !guardNames.has(n)).join(', ') || `${legacyNames.size} 个名字`);
 
 // 守卫名单里的每个名字都必须是 DSH 真实注册的工具：`tools.restrict()` 对未知名字会抛错，
 // 而守卫逐个 try/catch 只打日志 ⇒ 拼错的名字 = 静默 no-op。
 // 扫描器（scripts/scan-dsh-tool-names.mjs）与 test-preset-local-tools.mjs 共用
 // scripts/dsh-tool-names.mjs 这一份抽取实现，所以这里直接复用，不会出现两套口径。
-const { collectDshToolNames } = await import(pathToFileURL(path.join(ROOT, 'scripts/dsh-tool-names.mjs')).href);
-const scanned = collectDshToolNames();
-if (scanned.names.size === 0) {
-  skip('守卫名单与 DSH 真实工具名对账', '未扫到任何 DSH 包（DSH 未安装？）');
-} else {
-  const fabricated = [...guardNames].filter((n) => !n.startsWith('dev_') && !scanned.names.has(n));
+const { collectDshToolNames, hasCurrentEvidence } = await import(pathToFileURL(path.join(ROOT, 'scripts/dsh-tool-names.mjs')).href);
+let scanned;
+try {
+  scanned = collectDshToolNames();
+} catch (error) {
+  // 装不上/读不到就明确失败：跳过对账期间名单漂移不会被发现（旧版就是这么漏掉 12 个名字的）。
+  check('守卫名单与 DSH 真实工具名对账', false, `无法核验：${error?.message ?? error}`);
+}
+if (scanned) {
+  const current = new Set(
+    [...scanned.names].filter(([, sources]) => hasCurrentEvidence(sources)).map(([n]) => n),
+  );
+  const fabricated = [...guardNames].filter((n) => !n.startsWith('dev_') && !legacyNames.has(n) && !current.has(n));
   check('守卫名单无拼错的假名（restrict 不会静默失效）', fabricated.length === 0, fabricated.join(', ') || `扫过 ${scanned.packages.length} 个包`);
 }
 
 const patch = fs.readFileSync(path.join(DSH_HOME, 'profiles/web/cordis.patch.yml'), 'utf8');
 const patchDoc = yaml.load(patch);
 const mcpIds = patchDoc.filter((e) => e?.insert).flatMap((e) => e.insert.map((x) => x.id));
-check('profile patch 含 3 个 MCP 且无重复', mcpIds.length === 3 && new Set(mcpIds).size === 3, mcpIds.join(', '));
+// 0.2.1-rc.3 起 web profile 的 MCP 远不止桥接这 3 个：bili / qzone / heybox / iphone 等
+// 也注册在同一个 patch 里。所以只断言「桥接自己的 3 个条目在、不重复、路径指本仓库」，
+// 不再要求整个 patch 恰好 3 条（旧断言会随着装机演进误报）。
+const BRIDGE_MCP_IDS = ['mcp-snowluma', 'mcp-snowluma-host', 'mcp-web-search-safe'];
+check('profile patch 的 MCP 条目无重复', mcpIds.length > 0 && new Set(mcpIds).size === mcpIds.length, mcpIds.join(', '));
+check('profile patch 含桥接的 3 个 MCP', BRIDGE_MCP_IDS.every((id) => mcpIds.includes(id)), BRIDGE_MCP_IDS.filter((id) => !mcpIds.includes(id)).join(', ') || 'ok');
 const snowlumaEntry = patchDoc.filter((e) => e?.insert).flatMap((e) => e.insert).find((x) => x.id === 'mcp-snowluma');
 check('mcp-snowluma 带 toolCallTimeoutMs=725000', snowlumaEntry?.config?.toolCallTimeoutMs === 725000);
-check('mcp 路径指向本仓库', mcpIds.every((id) => {
+check('桥接 MCP 路径指向本仓库', BRIDGE_MCP_IDS.every((id) => {
   const e = patchDoc.filter((x) => x?.insert).flatMap((x) => x.insert).find((y) => y.id === id);
-  return String(e.config.args[0]).includes('qq-bridge');
+  return String(e?.config?.args?.[0]).includes('qq-bridge');
 }));
 
 const pkg = JSON.parse(fs.readFileSync(path.join(DSH_HOME, 'profiles/web/package.json'), 'utf8'));
@@ -217,16 +253,33 @@ const SYNTAX_FILES = ['src/bridge.js', 'src/dsh-client.js', 'src/mcp-snowluma-sa
 }
 
 // ── 5. 运行中的 DSH 0.2.0 ───────────────────────────────────────────────────
-// 鉴权走与桥接生产代码同一条路：用 ~/.dsh 里持久化的签名密钥离线铸造会话 Cookie。
-// 旧写法（从 ~/.dsh/guard/logs/server-*.out.log 里抓 `?token=`）在 0.1.7 已经死了：
+// 鉴权走与桥接生产代码同一条路：用 $DSH_HOME 里持久化的签名密钥离线铸造会话 Cookie。
+// home 由上面的 resolveDshHomeForServer() 按「谁铸的 Cookie 能过 /api」实测定位，
+// 不再硬编码 ~/.dsh（3080 实例的 home 是 <kit>/dsh-data，密钥不同）。
+// 旧写法（从 $DSH_HOME/guard/logs/server-*.out.log 里抓 `?token=`）在 0.1.7 已经死了：
 //   · 进程启动 token 是现生成的 32 字节随机数，只存在内存 WeakMap 里，不落盘；
 //   · guard 插件退役后也没有启动器再把 `dsh web` 的 stdout 重定向到那个目录，
 //     日志里剩下的是**上一个进程**的陈旧 token，换 Cookie 只会得到 401。
 const cookie = discoverDshSessionCookie(BASE);
 check('本机签名密钥 → 铸造会话 Cookie 成功', Boolean(cookie), cookie ? `${cookie.length} 字节` : '读不到 browser-session 密钥');
+check('定位运行中 DSH 的 DSH_HOME', Boolean(homeProbe.home), homeProbe.home || `试过：${homeProbe.tried.join('；')}`);
 async function rpc(e, a) {
   const r = await fetch(`${BASE}/api/${e}`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ type: 'client-request', rpcId: 'v' + Math.random().toString(36).slice(2, 8), method: e, payload: { args: a } }) });
-  return (await r.json()).result;
+  const text = await r.text();
+  // 401 时 body 是纯文本 `unauthorized`（content-type: text/plain）——直接 r.json() 会抛
+  // SyntaxError: Unexpected token 'u'，把「鉴权失败」伪装成脚本崩溃。这里改成分级报错：
+  //   · 非 2xx → 记一条失败并返回 { ok:false }，后续断言自然失败；
+  //   · 2xx 但不是 JSON → 同样记失败。
+  if (!r.ok) {
+    check(`RPC ${e} 可用`, false, `HTTP ${r.status}：${text.slice(0, 100)}`);
+    return { ok: false };
+  }
+  try {
+    return JSON.parse(text).result ?? { ok: false };
+  } catch {
+    check(`RPC ${e} 返回 JSON`, false, text.slice(0, 100));
+    return { ok: false };
+  }
 }
 const st = await rpc('settings/describe', {});
 check('settings/describe 可用', st.ok === true);

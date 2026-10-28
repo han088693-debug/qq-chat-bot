@@ -16,6 +16,29 @@ export function privateSkipProbabilityOf(wakeCfg, fallback = 0.15) {
 }
 
 /**
+ * 某个会话「这轮可以不回」的概率：先看 wake.sessionSkipProbability[key]，
+ * 没有该键（或值非法）才回落全局 privateSkipProbability。
+ *
+ * 单独一层会话覆盖的理由：全局 0.15 是给陌生人的默认值；对某个人想 100% 回，
+ * 只能精确到 key，否则会把所有私聊一起改掉。
+ *
+ * @param {object} wakeCfg            cfg.socialV2.wake
+ * @param {string} key                会话 key，如 private:10001
+ * @param {number} [fallback]         全局也没有时的默认值
+ */
+export function skipProbabilityForSession(wakeCfg, key, fallback = 0.15) {
+  const map = wakeCfg?.sessionSkipProbability;
+  if (map && typeof map === 'object' && !Array.isArray(map) && typeof key === 'string') {
+    const raw = map[key];
+    if (raw !== undefined && raw !== null && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n)) return Math.max(0, Math.min(1, n));
+    }
+  }
+  return privateSkipProbabilityOf(wakeCfg, fallback);
+}
+
+/**
  * @param {object} opts
  * @param {string} opts.key       会话 key，如 private:10001
  * @param {string} opts.reason    唤醒原因（bootstrap 豁免）

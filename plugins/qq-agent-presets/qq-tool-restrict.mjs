@@ -127,6 +127,22 @@ const LOCAL_EXECUTION_TOOLS = [
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
   // 已装但当前未进 bundles 的插件（一旦加回就是新口子）
   'dev_mode_set', 'dev_mode_status', 'dev_mode_subagent',
+  // ── 0.2.1-rc.3 新增对账（2026-10-26，`npm run scan:tool-names` 用安装包重扫） ──
+  // rc.3 把工具包全部打进 app.asar，重扫后多出 11 个危险语义名字 + 1 个扫描规则漏报的名字：
+  //   ① 终端执行面（dsh-tool-terminal）：能起本地进程、向进程写输入、发信号。
+  //      `terminal_open` 起一个 shell 就等于任意命令执行，比 pwsh 更隐蔽（不受本工具面约束）。
+  'terminal_open', 'terminal_close', 'terminal_list',
+  'terminal_read', 'terminal_send', 'terminal_signal',
+  //   ② 会话信息读取（dsh-tool-session-query）：能翻**其它会话**的日志/事件/轨迹。
+  //      QQ 群消息来自陌生人，一旦拿到 session_search/trace 就能嗅探主人其它会话的内容。
+  'session_search', 'session_trace',
+  'session_event_read', 'session_event_search', 'session_event_trace',
+  //   ③ worktree（dsh-experimental-tool-worktree）：写盘 + 建新工作区，绕开当前 cwd 的边界。
+  //      上一版扫描规则没覆盖 worktree 这个词，所以它一直漏报到 2026-10-26 才发现。
+  'create_worktree',
+  //   ④ 插件市场（dsh-plugin-market，2026-10-26 扫描新发现）：按远端索引拉取并**安装插件**
+  //      ⇒ 装插件 = 任意代码执行，与 plugin_manager 同级；入口是单一工具名 `plugin_market`。
+  'plugin_market',
 ]
 
 const KNOWN_DANGEROUS_GLOBAL_TOOLS = [
@@ -157,6 +173,22 @@ const KNOWN_DANGEROUS_GLOBAL_TOOLS = [
 
 // 供 test-preset-local-tools.mjs 导入并与 DSH 真实工具名对账，避免两份名单漂移。
 export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TOOLS])
+
+// 历史兼容项（2026-10-26 定，**不要**为了测试变绿而删）：
+// 这些名字在**当前安装**里可能根本不存在，但它们是真实存在过的工具名，不是拼错：
+//   · dsh_snapshot / dsh_rollback / incident_resolved
+//     —— dsh-plugin-guard（可选插件）注册的工具；源码记录过它们真的进过仿真会话。
+//     插件现在没装 ⇒ 当前安装扫不到，但一旦有人装回就得继续拦。
+//   · subagent_codex / subagent_claude_code
+//     —— 0.2.1-rc.2 及更早的派生 agent 工具；rc.3 合并成通用 subagent
+//     （`dsh-tool-subagent` 的 toolName 默认值改成 "subagent"）。只要还支持旧版本
+//     DSH，这两个名字就必须留在名单里。
+// 口径：扫描器/测试把它们判为「历史兼容、当前可缺」；只有**既不在安装里、也不在本表**
+// 的名字才算拼错（restrict 抛错被吞 ⇒ 静默失效）。
+export const LEGACY_OPTIONAL_TOOL_NAMES = Object.freeze([
+  'dsh_snapshot', 'dsh_rollback', 'incident_resolved',
+  'subagent_codex', 'subagent_claude_code',
+])
 
 // 执行期白名单：不在这些范围内的工具一律拒绝。
 // 前缀覆盖 DSH MCP client 暴露的命名空间工具。

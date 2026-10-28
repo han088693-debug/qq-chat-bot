@@ -141,12 +141,16 @@ export function parseActivityLog(raw) {
  * proactive = 前面 maxGapSec 内完全没有入站的发送（真·主动开口）；
  * 一次入站引出多条发送（补一句/表情）只按第一条算延迟。
  */
+// 同一轮发言里的补句间隔：发完一条两分钟内再补一句，算同一次开口，不重复计主动。
+const BURST_CONTINUE_SEC = 120;
+
 export function latencyFromActivity(entries, { key = null, maxGapSec = 600 } = {}) {
   const list = entries.filter((e) => !key || e.key === key);
   const samples = [];
   let proactive = 0;
   let lastInboundAt = null; // 最近一次入站（按文件顺序，日志不跨文件重排）
   let pendingAt = null; // 一次入站只配对第一条发送，后面的算补一句
+  let lastSendAt = null; // 上一条发送：用来认出「同一轮发言里的补句」
   for (const entry of list) {
     if (entry.event === '消息已入未读') {
       lastInboundAt = entry.at;
@@ -157,25 +161,63 @@ export function latencyFromActivity(entries, { key = null, maxGapSec = 600 } = {
 
     if (lastInboundAt == null) {
       proactive += 1;
+      lastSendAt = entry.at;
       continue;
     }
     let diff = entry.at - lastInboundAt;
     if (diff < -60) diff += 24 * 3600; // 跨零点：日志没有日期，只能按顺序补一天
     if (diff < 0) diff = 0; // 同一秒内的乱序行，不算主动也不留负数
 
-    if (diff > maxGapSec) {
-      proactive += 1; // 沉默够久之后自己开口
+    // 还有没回的入站：迟到 15 分钟也是「回复」，不能记成主动开口（R8-C）。
+    // 延迟样本照记——「回得慢」是事实，只是不该算成「自己起话」。
+    if (pendingAt != null) {
       pendingAt = null;
+      if (diff >= 0) samples.push(diff);
+      lastSendAt = entry.at;
       continue;
     }
-    if (pendingAt == null) continue; // 同一次入站之后的补发，不算延迟样本
-    pendingAt = null;
-    if (diff >= 0) samples.push(diff);
+    // 同一轮发言里的补句（紧跟上一条发出、中间没有新入站）也不算另一次主动开口。
+    if (lastSendAt != null && entry.at - lastSendAt <= BURST_CONTINUE_SEC) {
+      lastSendAt = entry.at;
+      continue;
+    }
+    // 这次入站之后已经回过一条了；再发是补一句/表情，不算主动。
+    if (diff <= maxGapSec) {
+      lastSendAt = entry.at;
+      continue;
+    }
+    proactive += 1;
+    lastSendAt = entry.at;
   }
   return { samples, proactive };
 }
 
 // ---------- 话轮结构 ----------
+
+// 「明确提问」的粗判：有问号，或以疑问收尾，或带常见疑问词/邀请词。
+// 目的不是语义理解，只是别再把「他问了、我答了」算成乒乓反射（R8-C）。
+const QUESTION_RE = /[?？]/;
+const QUESTION_WORD_RE = /(什么|怎么|为什么|咋|哪[个里儿些]?|几点|多少|多久|是不是|能不能|要不要|好不好|有没有|在吗|在不在|有空|可以吗)/;
+const QUESTION_TAIL_RE = /(吗|呢|吧|么)[。！!…～~\s]*$/;
+
+export function isQuestionMessage(msg) {
+  const text = (typeof msg === 'string' ? msg : String(msg?.plain ?? msg?.text ?? '')).trim();
+  if (!text) return false;
+  if (QUESTION_RE.test(text)) return true;
+  if (QUESTION_TAIL_RE.test(text)) return true;
+  return QUESTION_WORD_RE.test(text);
+}
+
+// 「翻旧账」：出站正文里带「你之前说过/提过」这类引用。可能是自然的，也可能是答非所问，
+// 只提示人去核对，不直接判死。
+const MEMORY_ECHO_RE = /你(?:之前|上次|以前|那天)(?:说|提|讲|聊)(?:过|起)?/;
+
+export function memoryEchoSamples(botTexts, max = 3) {
+  return (Array.isArray(botTexts) ? botTexts : [])
+    .filter((text) => MEMORY_ECHO_RE.test(String(text ?? '')))
+    .slice(0, max)
+    .map((text) => String(text ?? '').slice(0, 60));
+}
 
 export function turnStructure(messages, { answerWindowMs = 10 * 60 * 1000 } = {}) {
   const runs = [];
@@ -195,23 +237,42 @@ export function turnStructure(messages, { answerWindowMs = 10 * 60 * 1000 } = {}
   const botRunsSize = runs.filter((r) => r.side === 'bot').map((r) => r.count);
   const singleReplyRuns = botRunsSize.filter((n) => n === 1).length;
 
-  // 必回率：一个真人话轮在 answerWindowMs 内有没有被接（接得慢也算接，这里只量「接不接」）
+  // 必回率：一个真人话轮在 answerWindowMs 内有没有被接（接得慢也算接，这里只量「接不接」）。
+  // 同时分开记「明确提问的接住率 / 连续追问 / 被晾着的真人话轮」——高必回率如果是被提问
+  // 推出来的，那是该接的接住了，不该扣「乒乓反射」的分（R8-C）。
   let answered = 0;
+  let questions = 0;
+  let questionAnswered = 0;
+  let unansweredRepeats = 0;
+  let ignoredHumanRuns = 0;
   const answerGapsMs = [];
   for (let i = 0; i < runs.length; i += 1) {
     if (runs[i].side !== 'human') continue;
+    // 一个话轮里可能连着几条：逐条数明确提问，整轮算不算被接下面统一算。
+    const qCount = runs[i].texts.reduce((n, text) => n + (isQuestionMessage(text) ? 1 : 0), 0);
+    questions += qCount;
+    // 同一个话轮里有两条以上连续真人消息：他在追问 / 被晾着了。
+    if (runs[i].count > 1) unansweredRepeats += 1;
     const next = runs[i + 1];
-    if (!next || next.side !== 'bot') continue;
-    const lastHumanAt = runs[i].texts.at(-1)?.time;
-    const firstBotAt = next.texts[0]?.time;
-    if (!Number.isFinite(lastHumanAt) || !Number.isFinite(firstBotAt)) {
-      answered += 1;
-      continue;
+    let answeredNow = false;
+    if (next && next.side === 'bot') {
+      const lastHumanAt = runs[i].texts.at(-1)?.time;
+      const firstBotAt = next.texts[0]?.time;
+      if (!Number.isFinite(lastHumanAt) || !Number.isFinite(firstBotAt)) {
+        answeredNow = true;
+      } else {
+        const gap = firstBotAt - lastHumanAt;
+        if (gap >= 0 && gap <= answerWindowMs) {
+          answeredNow = true;
+          answerGapsMs.push(gap);
+        }
+      }
     }
-    const gap = firstBotAt - lastHumanAt;
-    if (gap >= 0 && gap <= answerWindowMs) {
+    if (answeredNow) {
       answered += 1;
-      answerGapsMs.push(gap);
+      questionAnswered += qCount;
+    } else {
+      ignoredHumanRuns += 1;
     }
   }
 
@@ -223,6 +284,14 @@ export function turnStructure(messages, { answerWindowMs = 10 * 60 * 1000 } = {}
     botMessages: botRunsSize.reduce((a, n) => a + n, 0),
     /** 必回率：被接的真人话轮 / 全部真人话轮 */
     replyRate: humanRuns ? Number((answered / humanRuns).toFixed(2)) : 0,
+    /** 明确提问数 / 其中被及时接住的 */
+    questions,
+    questionAnswered,
+    questionAnswerRate: questions ? Number((questionAnswered / questions).toFixed(2)) : 0,
+    /** 连续真人话轮（中间没有 bot）：追问或没被接 */
+    unansweredRepeats,
+    /** 后面没有 bot 话轮的真人话轮数 */
+    ignoredHumanRuns,
     /** 平均一条真人消息换来多少条 bot 消息（越接近 1 越像对练，<0.5 有留白） */
     repliesPerHumanMessage: humanMessages ? Number((botRuns / humanMessages).toFixed(2)) : 0,
     maxBurst: Math.max(0, ...botRunsSize),
@@ -342,6 +411,11 @@ export function collectPersonaMetrics({
       humanMessages: turns.humanMessages,
       botMessages: turns.botMessages,
       replyRate: turns.replyRate,
+      questions: turns.questions,
+      questionAnswered: turns.questionAnswered,
+      questionAnswerRate: turns.questionAnswerRate,
+      unansweredRepeats: turns.unansweredRepeats,
+      ignoredHumanRuns: turns.ignoredHumanRuns,
       repliesPerHumanMessage: turns.repliesPerHumanMessage,
       answerGapMedianMs: turns.answerGapsMs.length ? percentile(turns.answerGapsMs, 50) : null,
       maxBurst: turns.maxBurst,
@@ -360,6 +434,10 @@ export function collectPersonaMetrics({
       samples: traceHits.slice(0, 5),
     },
     repeat: repeatedTexts(botTexts),
+    memoryEcho: {
+      hits: memoryEchoSamples(botTexts, 100).length,
+      samples: memoryEchoSamples(botTexts, 3),
+    },
     latency: latencyStats,
     monologue: {
       internalOutputs,
@@ -381,21 +459,51 @@ function verdict(level, id, text) {
 
 export function verdictsFor(m) {
   const out = [];
-  if (m.turns.replyRate >= 0.95) {
-    out.push(verdict('bad', 'reply-rate', `必回率 ${Math.round(m.turns.replyRate * 100)}%：每个真人话轮都接，像乒乓反射`));
-  } else if (m.turns.replyRate >= 0.85) {
-    out.push(verdict('warn', 'reply-rate', `必回率 ${Math.round(m.turns.replyRate * 100)}%：仍然偏高，可以偶尔已读划走`));
-  } else {
-    out.push(verdict('good', 'reply-rate', `必回率 ${Math.round(m.turns.replyRate * 100)}%：有留白`));
+  const w = m?.window ?? {};
+  const messages = Number(w.messages) || 0;
+  const botTexts = Number(w.botTexts) || 0;
+  // 样本不足：先别下判断。数字摆着，人自己看（R8-C）。
+  // 看消息总量就够：出站条数少有时是「沉默本身」要看的现象，不能反过来说没样本。
+  if (messages < 10) {
+    return [verdict('info', 'sample', `样本不足（消息 ${messages} 条 / 出站 ${botTexts} 条）：先只看原始统计，不据此下结论`)];
   }
 
-  if (m.toolTrace.hits > 0) {
+  const turns = m.turns ?? {};
+  // 先看「真问题」：工具痕迹、被晾着/连续追问、翻旧账，这些比延迟分布更值得先处理。
+  if (m.toolTrace?.hits > 0) {
     out.push(verdict('bad', 'tool-trace', `出站正文里有 ${m.toolTrace.hits} 条工具名/链接：正常聊天不会出现`));
   } else {
     out.push(verdict('good', 'tool-trace', '出站正文没有工具名/链接'));
   }
+  if ((turns.unansweredRepeats ?? 0) > 0) {
+    out.push(verdict('warn', 'repeat-ask', `有 ${turns.unansweredRepeats} 处连续追问中间没有回应：先查是不是漏读了`));
+  }
+  if ((turns.ignoredHumanRuns ?? 0) >= 3 && (turns.replyRate ?? 0) < 0.6) {
+    out.push(verdict('warn', 'ignored', `有 ${turns.ignoredHumanRuns} 个真人话轮后面没有接话：沉默太多了`));
+  }
+  if (m.memoryEcho?.hits > 0) {
+    out.push(verdict('warn', 'memory-echo', `出站正文里 ${m.memoryEcho.hits} 句在翻旧账（“你之前说过…”）：确认有没有答非所问`));
+  }
 
-  const l = m.latency;
+  // 必回率：如果是「明确提问都及时接住了」推高的，不算乒乓反射。
+  const questions = Number(turns.questions) || 0;
+  const questionAnswered = Number(turns.questionAnswered) || 0;
+  const ratePct = Math.round((Number(turns.replyRate) || 0) * 100);
+  if (questions >= 2 && questionAnswered / questions >= 0.8) {
+    out.push(verdict('good', 'reply-rate', `必回率 ${ratePct}%，其中 ${questionAnswered}/${questions} 个明确提问都及时接住了：该接的接住了`));
+  } else if ((turns.replyRate ?? 0) >= 0.95) {
+    out.push(verdict('bad', 'reply-rate', `必回率 ${ratePct}%：几乎没有留白，不用接的也接`));
+  } else if ((turns.replyRate ?? 0) >= 0.85) {
+    out.push(verdict('warn', 'reply-rate', `必回率 ${ratePct}%：仍然偏高，可以偶尔已读划走`));
+  } else {
+    out.push(verdict('good', 'reply-rate', `必回率 ${ratePct}%：有留白`));
+  }
+
+  if ((m.repeat?.dupRate ?? 0) >= 0.15) {
+    out.push(verdict('warn', 'repeat', `重复正文占 ${Math.round(m.repeat.dupRate * 100)}%：口头禅固化了`));
+  }
+
+  const l = m.latency ?? { n: 0 };
   if (l.n >= 5) {
     const band = (l.from5to15 + l.under5) / l.n;
     if (band >= 0.8) {
@@ -407,24 +515,20 @@ export function verdictsFor(m) {
     }
   }
 
-  if (m.monologue.handoverHits > 0) {
+  if (m.monologue?.handoverHits > 0) {
     out.push(verdict('bad', 'handover', `内部输出里有 ${m.monologue.handoverHits} 句交接班日志（“这轮没有新消息/已读停在…”）`));
-  } else if (m.monologue.internalOutputs > 0) {
+  } else if (m.monologue?.internalOutputs > 0) {
     out.push(verdict('good', 'handover', '内部输出没有交接班腔'));
   }
 
-  if (m.turns.maxBurst >= 3) {
-    out.push(verdict('warn', 'burst', `单次最多连发 ${m.turns.maxBurst} 条：碎嘴分条`));
+  if ((turns.maxBurst ?? 0) >= 3) {
+    out.push(verdict('warn', 'burst', `单次最多连发 ${turns.maxBurst} 条：碎嘴分条`));
   }
 
-  if (m.repeat.dupRate >= 0.15) {
-    out.push(verdict('warn', 'repeat', `重复正文占 ${Math.round(m.repeat.dupRate * 100)}%：口头禅固化了`));
-  }
-
-  if (m.memory.fewshots < 10) {
+  if ((m.memory?.fewshots ?? 0) < 10) {
     out.push(verdict('warn', 'fewshots', `例句只有 ${m.memory.fewshots} 条：场景覆盖不足`));
   }
-  if (m.memory.memberImpressions === 0) {
+  if ((m.memory?.memberImpressions ?? 0) === 0) {
     out.push(verdict('warn', 'impressions', '还没积累成员印象：它记不住这个人'));
   }
   return out;
@@ -432,7 +536,7 @@ export function verdictsFor(m) {
 
 // ---------- 报告 ----------
 
-const ICON = { good: '🟢', warn: '🟡', bad: '🔴' };
+const ICON = { good: '🟢', warn: '🟡', bad: '🔴', info: '⚪' };
 
 function bar(label, value) {
   return `${label.padEnd(14, ' ')} ${value}`;
@@ -448,6 +552,11 @@ export function formatAuditReport(m) {
   lines.push(bar('真人话轮', m.turns.humanRuns));
   lines.push(bar('bot 话轮', m.turns.botRuns));
   lines.push(bar('必回率', `${Math.round(m.turns.replyRate * 100)}%`));
+  if (m.turns.questions > 0) {
+    lines.push(bar('明确提问', `${m.turns.questionAnswered}/${m.turns.questions} 被接住`));
+  }
+  if (m.turns.unansweredRepeats > 0) lines.push(bar('连续追问', `${m.turns.unansweredRepeats} 处中间没回应`));
+  if (m.turns.ignoredHumanRuns > 0) lines.push(bar('没接的话轮', m.turns.ignoredHumanRuns));
   lines.push(bar('每条真人消息', `${m.turns.repliesPerHumanMessage} 条 bot 消息`));
   lines.push(bar('最大连发', m.turns.maxBurst));
   lines.push(bar('单条占比', `${Math.round(m.turns.singleReplyShare * 100)}%`));
@@ -458,6 +567,8 @@ export function formatAuditReport(m) {
   lines.push('');
   lines.push('[痕迹]');
   lines.push(bar('工具名/链接', `${m.toolTrace.hits} 条（${Math.round(m.toolTrace.rate * 100)}%）`));
+  if (m.memoryEcho?.hits > 0) lines.push(bar('翻旧账句子', m.memoryEcho.hits));
+  for (const sample of m.memoryEcho?.samples ?? []) lines.push(`  · ${sample}`);
   lines.push(bar('重复正文', `${Math.round(m.repeat.dupRate * 100)}%`));
   if (m.repeat.top.length) {
     lines.push(bar('', m.repeat.top.map((t) => `“${t.text}”×${t.count}`).join('，')));
@@ -476,7 +587,7 @@ export function formatAuditReport(m) {
       `≤5s ${m.latency.under5} · 5–15s ${m.latency.from5to15} · 15–60s ${m.latency.from15to60} · >60s ${m.latency.over60}`,
     ),
   );
-  lines.push(bar('主动开口', m.latency.proactive));
+  lines.push(bar('主动开口', `${m.latency.proactive} 次（回得晚不算主动）`));
   lines.push('');
   lines.push('[内部独白]');
   lines.push(bar('独白/发送', `${m.monologue.internalOutputs} / ${m.monologue.sends}（${Math.round(m.monologue.ratio * 100)}%）`));

@@ -35,13 +35,32 @@ function sanitizeLine(value, max = 160) {
 
 function emptyState() {
   return {
-    version: 1,
+    version: 2,
     likes: [...DEFAULT_LIKES],
     dislikes: [...DEFAULT_DISLIKES],
     notes: [],
     stats: { liked: 0, disliked: 0, collected: 0 },
-    reminded: {}
+    reminded: {},
+    // 偏好来源（R6）：每个标签由哪几句备注学来。旧文件没有这一栏，
+    // 那些标签无法反推来源，加载时统一标成「历史值」保留，不静默丢弃。
+    sources: { like: {}, dislike: {} },
+    legacyTags: []
   };
+}
+
+function normalizeSources(raw) {
+  const out = { like: {}, dislike: {} };
+  for (const kind of ['like', 'dislike']) {
+    const bucket = raw?.[kind];
+    if (!bucket || typeof bucket !== 'object') continue;
+    for (const [tag, texts] of Object.entries(bucket)) {
+      const clean = sanitizeLine(tag, 24);
+      if (!clean) continue;
+      out[kind][clean] = (Array.isArray(texts) ? texts : [texts])
+        .map((text) => sanitizeLine(text, 160)).filter(Boolean).slice(-3);
+    }
+  }
+  return out;
 }
 
 function loadState(file) {
@@ -49,13 +68,36 @@ function loadState(file) {
     const raw = fs.readFileSync(file, 'utf8');
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return emptyState();
+    const likes = Array.isArray(parsed.likes) ? parsed.likes.map((x) => sanitizeLine(x, 24)).filter(Boolean) : [...DEFAULT_LIKES];
+    const dislikes = Array.isArray(parsed.dislikes) ? parsed.dislikes.map((x) => sanitizeLine(x, 24)).filter(Boolean) : [...DEFAULT_DISLIKES];
+    // 旧版文件没有 sources：已有标签没有来源可查，标成历史值（legacyTags 里存 `like:标签`）。
+    // 能从备注重新推导出来的不算历史值——它们仍然有据可查。
+    let legacyTags = Array.isArray(parsed.legacyTags) ? parsed.legacyTags.map((x) => sanitizeLine(x, 32)).filter(Boolean) : [];
+    const sources = normalizeSources(parsed.sources);
+    const notes = Array.isArray(parsed.notes) ? parsed.notes.slice(-40) : [];
+    if (!parsed.sources) {
+      for (const tag of likes) if (!DEFAULT_LIKES.includes(tag) && !legacyTags.includes(`like:${tag}`)) legacyTags.push(`like:${tag}`);
+      for (const tag of dislikes) if (!DEFAULT_DISLIKES.includes(tag) && !legacyTags.includes(`dislike:${tag}`)) legacyTags.push(`dislike:${tag}`);
+      const rederived = { like: new Set(), dislike: new Set() };
+      for (const note of notes) {
+        const learned = learnFromText(note?.text, note?.sentiment);
+        learned.likes.forEach((tag) => rederived.like.add(tag));
+        learned.dislikes.forEach((tag) => rederived.dislike.add(tag));
+      }
+      legacyTags = legacyTags.filter((mark) => {
+        const [kind, tag] = String(mark).split(':');
+        return !(rederived[kind] && rederived[kind].has(tag));
+      });
+    }
     return {
-      version: 1,
-      likes: Array.isArray(parsed.likes) ? parsed.likes.map((x) => sanitizeLine(x, 24)).filter(Boolean) : [...DEFAULT_LIKES],
-      dislikes: Array.isArray(parsed.dislikes) ? parsed.dislikes.map((x) => sanitizeLine(x, 24)).filter(Boolean) : [...DEFAULT_DISLIKES],
-      notes: Array.isArray(parsed.notes) ? parsed.notes.slice(-40) : [],
+      version: 2,
+      likes,
+      dislikes,
+      notes,
       stats: { liked: 0, disliked: 0, collected: 0, ...(parsed.stats || {}) },
-      reminded: parsed.reminded && typeof parsed.reminded === 'object' ? parsed.reminded : {}
+      reminded: parsed.reminded && typeof parsed.reminded === 'object' ? parsed.reminded : {},
+      sources,
+      legacyTags
     };
   } catch (err) {
     if (err?.code === 'ENOENT') return emptyState();
@@ -65,6 +107,55 @@ function loadState(file) {
 
 function uniq(list, max = 24) {
   return [...new Set((list || []).map((x) => sanitizeLine(x, 24)).filter(Boolean))].slice(-max);
+}
+
+// R6：原来整句扫一遍——出现「不喜欢」就把它提到的所有词都算成不喜欢
+// （"喜欢猫，不喜欢狗" 会让猫和狗一起进不喜欢）。改为按分句判倾向：
+// 否定只影响自己那一句；显式 like/dislike 在没有分句否定时兜底。
+const NEGATION_RE = /(?:不要|不喜欢|不爱|讨厌|别发|别用|别给我|别这种|反感|雷|不想要|受不了|看不惯|拒绝|恶心|太丑)/;
+
+function splitClauses(text) {
+  return String(text ?? '')
+    .split(/[，,。.；;！!？?、\n]+/)
+    .map((part) => sanitizeLine(part, 160))
+    .filter(Boolean);
+}
+
+function collectHits(clause, table) {
+  const tags = [];
+  const spans = [];
+  for (const [word, tag] of table) {
+    let at = clause.indexOf(word);
+    while (at >= 0) {
+      tags.push(tag);
+      spans.push([at, at + word.length]);
+      at = clause.indexOf(word, at + 1);
+    }
+  }
+  return { tags, spans };
+}
+
+/**
+ * 把一句备注解析成 likes/dislikes（纯函数，不碰 state）。
+ * 注意「糊」这类负面词会命中「软乎乎」：负面词落在正面词区间里时跳过，避免自相矛盾。
+ */
+function learnFromText(note, sentiment = 'like') {
+  const text = sanitizeLine(note, 160);
+  const explicitDislike = sentiment === 'dislike';
+  const picked = { like: [], dislike: [] };
+  for (const clause of splitClauses(text)) {
+    const negated = NEGATION_RE.test(clause);
+    const positiveKind = negated || explicitDislike ? 'dislike' : 'like';
+    const positive = collectHits(clause, POSITIVE_WORDS);
+    for (const tag of positive.tags) picked[positiveKind].push(tag);
+    const negative = collectHits(clause, NEGATIVE_WORDS);
+    for (let index = 0; index < negative.tags.length; index += 1) {
+      const [start, end] = negative.spans[index];
+      const insidePositive = positive.spans.some(([s, e]) => start >= s && end <= e);
+      if (!insidePositive) picked.dislike.push(negative.tags[index]);
+    }
+  }
+  return { text, likes: uniq(picked.like), dislikes: uniq(picked.dislike) };
 }
 
 export function createStickerTasteStore(file, { maxNotes = 40 } = {}) {
@@ -94,22 +185,52 @@ export function createStickerTasteStore(file, { maxNotes = 40 } = {}) {
     }
   }
 
-  function learnFromNote(note) {
-    const text = sanitizeLine(note, 160);
-    if (!text) return { likes: [], dislikes: [] };
-    const liked = [];
-    const disliked = [];
-    const negative = /(?:不要|不喜欢|讨厌|别发|反感|雷)/.test(text);
-    for (const [word, tag] of POSITIVE_WORDS) {
-      if (text.includes(word)) (negative ? disliked : liked).push(tag);
+  // 把一次解析结果并进画像：记来源，并清掉反面列表里的同名标签（用户能纠正自己）。
+  function applyLearned(learned) {
+    const remember = (kind, tag) => {
+      const texts = state.sources[kind][tag] || [];
+      if (!texts.includes(learned.text)) texts.push(learned.text);
+      state.sources[kind][tag] = texts.slice(-3);
+      state.legacyTags = state.legacyTags.filter((mark) => mark !== `${kind}:${tag}`);
+    };
+    for (const tag of learned.likes) {
+      state.likes = uniq([...state.likes.filter((x) => x !== tag), tag]);
+      state.dislikes = state.dislikes.filter((x) => x !== tag);
+      remember('like', tag);
     }
-    for (const [word, tag] of NEGATIVE_WORDS) {
-      if (text.includes(word)) disliked.push(tag);
+    for (const tag of learned.dislikes) {
+      state.dislikes = uniq([...state.dislikes.filter((x) => x !== tag), tag]);
+      state.likes = state.likes.filter((x) => x !== tag);
+      remember('dislike', tag);
     }
-    if (liked.length) state.likes = uniq([...state.likes, ...liked]);
-    if (disliked.length) state.dislikes = uniq([...state.dislikes, ...disliked]);
+    if (learned.likes.length || learned.dislikes.length) dirty = true;
+    return { likes: learned.likes, dislikes: learned.dislikes };
+  }
+
+  // 撤回一条备注后重算派生标签：默认项和历史值保留；来源只剩被撤回那条的派生标签删掉，
+  // 其余从仍然在案的备注重新推导（R6：忘掉一条不能留下它的影子）。
+  function recompute(forgotText = '') {
+    const keep = { like: [...DEFAULT_LIKES], dislike: [...DEFAULT_DISLIKES] };
+    for (const mark of state.legacyTags) {
+      const [kind, tag] = String(mark).split(':');
+      if ((kind === 'like' || kind === 'dislike') && tag) keep[kind].push(tag);
+    }
+    for (const kind of ['like', 'dislike']) {
+      for (const [tag, texts] of Object.entries(state.sources[kind])) {
+        const rest = (texts || []).filter((text) => !String(text).includes(forgotText));
+        if (rest.length) keep[kind].push(tag); else delete state.sources[kind][tag];
+      }
+    }
+    state.likes = uniq(keep.like);
+    state.dislikes = uniq(keep.dislike);
+    for (const note of state.notes) applyLearned(learnFromText(note.text, note.sentiment));
     dirty = true;
-    return { likes: uniq(liked), dislikes: uniq(disliked) };
+  }
+
+  function learnFromNote(note, sentiment = 'like') {
+    const parsed = learnFromText(note, sentiment);
+    if (!parsed.text) return { likes: [], dislikes: [] };
+    return applyLearned(parsed);
   }
 
   function addNote(note, sentiment = 'like') {
@@ -119,9 +240,7 @@ export function createStickerTasteStore(file, { maxNotes = 40 } = {}) {
     state.notes = state.notes.slice(-maxNotes);
     if (sentiment === 'like') state.stats.liked += 1;
     if (sentiment === 'dislike') state.stats.disliked += 1;
-    const learned = learnFromNote(text);
-    dirty = true;
-    return learned;
+    return learnFromNote(text, sentiment);
   }
 
   function recordCollected(note = '') {
@@ -139,8 +258,9 @@ export function createStickerTasteStore(file, { maxNotes = 40 } = {}) {
       if (!text) return false;
       const before = state.notes.length;
       state.notes = state.notes.filter((n) => !String(n.text).includes(text));
-      dirty = dirty || state.notes.length !== before;
-      return state.notes.length !== before;
+      const removed = state.notes.length !== before;
+      if (removed) recompute(text);
+      return removed;
     }
     return false;
   }
@@ -159,7 +279,10 @@ export function createStickerTasteStore(file, { maxNotes = 40 } = {}) {
       likes: [...state.likes],
       dislikes: [...state.dislikes],
       notes: state.notes.slice(-10),
-      stats: { ...state.stats }
+      stats: { ...state.stats },
+      // 偏好来源：标签 → 学来它的备注（最近 3 条），以及没有来源可查的历史值。
+      sources: { like: { ...state.sources.like }, dislike: { ...state.sources.dislike } },
+      legacyTags: [...state.legacyTags]
     };
   }
 

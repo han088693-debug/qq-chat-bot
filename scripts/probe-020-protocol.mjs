@@ -14,11 +14,22 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { discoverDshSessionCookie } from '../src/dsh-client.js';
+import { PROBE_BASE, probeCookie } from './probe-auth.mjs';
 
-const BASE = process.env.DSH_BASE_URL || 'http://127.0.0.1:3080';
-const cookie = discoverDshSessionCookie(BASE);
-if (!cookie) { console.error('❌ 无法铸造会话 Cookie（读不到 browser-session 密钥）'); process.exit(2); }
+const BASE = PROBE_BASE;
+// 鉴权统一走 probe-auth：home 实测定位（3080 实例的 DSH_HOME 不是 ~/.dsh）。
+let cookie;
+try { cookie = await probeCookie({ base: BASE }); }
+catch (error) { console.error('❌ ' + (error?.message ?? error)); process.exit(2); }
+
+// 必检观测计数：探针以前固定 exit(0)，失败也拦不住（2026-10-26 修）。
+let failed = 0;
+const must = (label, cond, extra = '') => {
+  if (cond) { console.log('✅ ' + label + (extra ? ' — ' + extra : '')); return true; }
+  failed += 1;
+  console.log('❌ ' + label + (extra ? ' — ' + extra : ''));
+  return false;
+};
 
 async function rpc(endpoint, args) {
   const r = await fetch(`${BASE}/api/${endpoint}`, {
@@ -92,7 +103,7 @@ await new Promise((r) => setTimeout(r, 800));
 console.log('=== ① session/control 开场 baseline ===');
 console.log(`帧数: ${controlBaselines.length}`);
 if (controlBaselines[0]) console.log(shape(controlBaselines[0]));
-else console.log('（未收到 baseline）');
+must('session/control 开场 baseline 已收到', controlBaselines.length > 0, `帧数 ${controlBaselines.length}`);
 
 // 探测会话：建一个工作区 + 会话，prompt 一条，观察 control 投影帧
 // 探测工作区放在系统临时目录：仓库内的 state/ 被 harden-state-acl.mjs 收紧了 ACL
@@ -103,6 +114,7 @@ fs.mkdirSync(probeDir, { recursive: true });
 const ws = await rpc('workspace/create', { request: { title: '__probe-020__', path: probeDir } });
 const wsId = ws?.value?.workspace?.workspaceId ?? ws?.value?.workspaceId;
 console.log(`\n[setup] workspace=${wsId ?? '(失败)'}`);
+must('workspace/create 成功', Boolean(wsId), wsId ?? String(ws?.error?.code));
 
 let sessionId = null;
 if (wsId) {
@@ -111,6 +123,7 @@ if (wsId) {
   else {
     sessionId = sc.value.sessionId;
     console.log(`[setup] session=${sessionId} preset=${sc.value.agentPreset}`);
+    must('session/create 成功', Boolean(sessionId), sessionId);
 
     // ③ follow 该会话，采样 snapshot 帧
     socket.send(JSON.stringify({
@@ -122,12 +135,14 @@ if (wsId) {
     const proj = await rpc('session/projections', { request: { sessionId } });
     console.log('\n=== ② session/projections ===');
     console.log(ok(proj) ? shape(proj.value) : `❌ ${proj?.error?.code}: ${proj?.error?.message}`);
+    must('session/projections 可用', ok(proj), ok(proj) ? String(Object.keys(proj.value ?? {}).length) + ' 个键' : String(proj?.error?.code));
 
     // prompt 一条，让 inbox 里出现 pending 项；control 流应下发 projection 帧
     const pm = await rpc('session/prompt', {
       request: { sessionId, requestId: randomUUID(), mode: 'queue', content: [{ type: 'text', text: '只回复：ok' }] }
     });
     console.log('\n[prompt]', ok(pm) ? 'accepted' : `❌ ${pm?.error?.code}: ${pm?.error?.message}`);
+    must('session/prompt 被接受', ok(pm), ok(pm) ? 'accepted' : String(pm?.error?.code));
     await new Promise((r) => setTimeout(r, 2500));
 
     console.log('\n=== ③ session/follow 帧 ===');
@@ -140,6 +155,7 @@ if (wsId) {
       }
     }
     if (!followFrames.length) console.log('  （未收到帧）');
+    must('session/follow 收到 snapshot 帧', followFrames.some((f) => f?.type === 'snapshot'), `帧数 ${followFrames.length}`);
 
     // ⑤ cancel 回执
     const cx = await rpc('session/cancel', { request: { sessionId } });
@@ -152,6 +168,7 @@ if (wsId) {
 console.log('\n=== ④ $events 帧 ===');
 console.log(`帧数: ${eventFrames.length}`);
 for (const f of eventFrames.slice(0, 3)) console.log('  ' + shape(f));
+must('$events 下发 ready 帧', eventFrames.some((f) => f?.type === 'ready'), `帧数 ${eventFrames.length}`);
 
 console.log('\n=== control 投影帧（prompt/cancel 触发的增量） ===');
 console.log(`帧数: ${controlProjections.length}`);
@@ -174,4 +191,5 @@ if (wsId) {
   console.log(`[cleanup] workspace delete: ${ok(del) ? 'ok' : del?.error?.code}`);
 }
 try { fs.rmSync(probeDir, { recursive: true, force: true }); } catch {}
-process.exit(0);
+console.log(`\n结果：${failed === 0 ? '✅ 全部通过' : `❌ ${failed} 处失败`}`);
+process.exit(failed === 0 ? 0 : 1);

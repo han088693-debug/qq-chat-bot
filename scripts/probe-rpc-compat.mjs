@@ -3,7 +3,7 @@ import { probeCookie, probeRpc, probeWorkspaceDir } from './probe-auth.mjs';
 
 // 鉴权与 RPC 引导统一走 probe-auth.mjs（旧的「读 guard 日志抓 launch token」在
 // DSH 0.1.7 起已失效，会让探针一律 401 —— 见该文件头部说明）。
-const rawRpc = probeRpc(probeCookie());
+const rawRpc = probeRpc(await probeCookie());
 async function rpc(endpoint, args) {
   const slot = await rawRpc(endpoint, args);
   if (slot?.ok) return { ok: true, value: slot.value };

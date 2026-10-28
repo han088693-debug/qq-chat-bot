@@ -23,6 +23,7 @@ import { serializeModelData } from './qq-model-view.js';
 // /api/socialV2/diary/* 端点（用 x-agent-token 反查会话 key），见 src/bridge.js。
 import { addKnowledge, searchKnowledge, recentKnowledge, deleteKnowledge, pruneKnowledge, consolidateKnowledge, formatKnowledgeEntry } from './knowledge-lib.js';
 import { nowPlaying } from './music-now.js';
+import { registerQqagentSkills } from './qqagent-skills-host.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -369,6 +370,7 @@ const TOOL_CONFIG_FLAGS = {
   qq_send_sticker: 'sendSticker',
   qq_send_image: 'sendImage',
   qq_list_images: 'listImages',
+  qq_topup_qr: 'topupQr',
   qq_collect_sticker: 'collectSticker',
   qq_get_self_image: 'getSelfImage',
   qq_sticker_note: 'stickerNote',
@@ -892,15 +894,16 @@ server.tool(
 
 server.tool(
   'qq_get_message_detail',
-  '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）。注意：正文最多返回 200 字符，textTruncated=true 表示被截断，这里不是读取长消息全文的入口。',
+  '按 message_id / 本地 seq 查看单条消息的发送者、引用信息与正文（只读）。默认正文最多 200 字符预览；传 full=true 时按稳定 ID 返回完整原文（存储上限 8000 字符），textTruncated=false 且 fullTextRecoverable=true 表示已取回全文。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可能为负数）')
+    messageId: z.union([z.number(), z.string()]).describe('要查看的消息 id（QQ 消息 id 可能为负数，也可传本地 seq）'),
+    full: z.boolean().optional().describe('true 时按稳定 ID 返回完整原文（存储上限 8000 字符），默认只返回 200 字预览')
   },
-  async ({ key, token, messageId }) => {
+  async ({ key, token, messageId, full }) => {
     try {
-      const data = await agentApi(`/api/socialV2/message-detail?key=${encodeURIComponent(key)}&messageId=${encodeURIComponent(String(messageId))}`, { headers: { 'x-agent-token': token } });
+      const data = await agentApi(`/api/socialV2/message-detail?key=${encodeURIComponent(key)}&messageId=${encodeURIComponent(String(messageId))}${full ? '&full=1' : ''}`, { headers: { 'x-agent-token': token } });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `获取消息详情失败：${error?.message ?? error}` }], isError: true };
@@ -1129,6 +1132,14 @@ server.tool(
       const data = await agentApi(`/api/socialV2/diary/read${qs.size ? '?' + qs.toString() : ''}`, {
         headers: { 'x-agent-token': token }
       });
+      // 器官系统上线后桥接返回 {lines:[...]}（已按档位/遗忘处理过）；旧版返回 {entries:[...]}。
+      const lines = Array.isArray(data.lines) ? data.lines : null;
+      if (lines) {
+        if (!lines.length) return { content: [{ type: 'text', text: data.hint || '这本日记还是空的（或这几天没有记录）。' }] };
+        const body = lines.join('\n');
+        const text = body.length > 12000 ? `${body.slice(0, 12000)}\n…（已截断）` : body;
+        return { content: [{ type: 'text', text }] };
+      }
       const entries = Array.isArray(data.entries) ? data.entries : [];
       if (!entries.length) {
         return { content: [{ type: 'text', text: '这本日记还是空的（或这几天没有记录）。' }] };
@@ -1138,6 +1149,161 @@ server.tool(
       return { content: [{ type: 'text', text }] };
     } catch (error) {
       return { content: [{ type: 'text', text: `读日记失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_diary_act',
+  '对已经写下的日记做后续操作（不是再写一条）：看全文/延长时间/升档/降档/搁着/记糊/划掉/恢复/补心情/翻心情。普通档 7 天、重要 21 天、刻骨铭心 90 天；到期前不翻看会自然变糊。划掉是软删，可在回收站恢复。参数里的 id 用 qq_read_diary 或本工具 detail 结果里的 id。',
+  {
+    action: z.enum(['detail', 'review', 'extend', 'promote', 'demote', 'park', 'unpark', 'blur', 'crossout', 'restore', 'note_mood', 'mood_history', 'recycle_list']).describe('要做的操作'),
+    id: z.string().optional().describe('目标日记 id（recycle_list 不用传）'),
+    note: z.string().optional().describe('详情备注（detail）/ 记糊时想留下的后半句（blur）/ 补心情（note_mood）'),
+    mood: z.string().optional().describe('心情（note_mood），最多 40 字'),
+    title: z.string().optional().describe('改标题（可选，最多 60 字）'),
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ action, id, note, mood, title, token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'diary.act', args: { action, id, note, mood, title } }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '完成。' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `日记操作失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_schedule',
+  '管你自己的日程（不是提醒闹钟）：写下要做的事、查、改、做完、取消。还能排一天的计划（plan：一次写 2–4 件、带时间）和睡前一句话复盘（review）。日程到期没做完会记成「没做成」，之后想起只会剩下模糊的印象（这件事本身不会通知你）。时间写具体：at（ISO，如 2026-10-25T09:00:00+08:00）或 day+time。',
+  {
+    action: z.enum(['add', 'list', 'update', 'done', 'cancel', 'delete', 'harden', 'plan', 'review']).describe('要做的操作'),
+    at: z.string().optional().describe('时间：ISO 字符串，如 2026-10-25T09:00:00+08:00（add/update 用）'),
+    day: z.string().optional().describe('日期 YYYY-MM-DD（没有 at 时和 time 一起用）'),
+    time: z.string().optional().describe('时间 HH:mm（和 day 一起用）'),
+    what: z.string().optional().describe('要做什么，一句话（add/update 用）'),
+    id: z.string().optional().describe('日程 id（update/done/cancel/delete/harden 用）'),
+    items: z.array(z.object({ time: z.string().optional(), what: z.string() })).optional().describe('plan：今天要做的事，2–4 件，如 [{time:"15:00",what:"写作业"}]'),
+    note: z.string().optional().describe('可选备注；review 时是一句话复盘'),
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ action, at, day, time, what, id, items, note, token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'schedule.op', args: { action, at, day, time, what, id, items, note } }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '完成。' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `日程操作失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_portrait',
+  '管「我眼里的他」（画像）：加一条印象、验证/推翻旧印象、看、删；另管「称呼与边界」（怎么称呼、让叫什么、别叫什么、什么话题别碰、可以聊什么）。印象要具体（「嘴硬心软」可以，「善良」这种空话不要）。被验证会变强，被推翻会变弱，久不验证会自动变淡；强度到 85 可以升进日记当长期记忆。别把每句话都记成印象；称呼和边界只在对方明确说过时记，别自己猜。',
+  {
+    action: z.enum(['add', 'review', 'list', 'delete', 'promote', 'relation_set', 'relation_list', 'relation_delete']).describe('要做的操作'),
+    fact: z.string().optional().describe('印象本身，一句话（add 用，最多 120 字）'),
+    id: z.string().optional().describe('印象 id（review/delete/promote 用）'),
+    holds: z.boolean().optional().describe('review：这次看起来还成立吗（true 变强 / false 变弱）'),
+    source: z.string().optional().describe('可选来源，如「他说…」'),
+    strength: z.number().int().min(20).max(100).optional().describe('可选初始强度，默认 50'),
+    subject: z.string().optional().describe('relation_*：写清是谁（私聊用「对方」，群聊用群昵称）'),
+    address: z.string().optional().describe('relation_set：希望你怎么称呼他（最多 20 字，空串清掉）'),
+    nicknames: z.array(z.string()).optional().describe('relation_set：也叫过的昵称（最多 3 个，每个 12 字内）'),
+    avoid: z.array(z.string()).optional().describe('relation_set：别叫的称呼 / 别碰的话题（最多 5 个，每个 24 字内）'),
+    okay: z.array(z.string()).optional().describe('relation_set：明确说过可以聊的话题（最多 5 个，每个 24 字内）'),
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ action, fact, id, holds, source, strength, subject, address, nicknames, avoid, okay, token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'portrait.op', args: { action, fact, id, holds, source, strength, subject, address, nicknames, avoid, okay } }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '完成。' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `画像操作失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_heart',
+  '心绪：改「你怎么看自己」（≤150 字，只在关系真的变了时改）、往心绪手札里记一条情绪碎片（≤40 字，标签如 被冷落/想他/有点慌，3 天自然淡掉，同类只计数不催你发作）、或设一个动态心情（几小时后过期）。凌晨结算会从近三天手札里生底心情。心情只影响你怎么看世界，不影响对方欠你什么。',
+  {
+    action: z.enum(['set_cognition', 'note', 'set_mood', 'clear_mood', 'list_notes', 'status']).describe('要做的操作'),
+    text: z.string().optional().describe('自我认知正文（set_cognition）或情绪碎片（note，最多 40 字）'),
+    tag: z.string().optional().describe('情绪标签，如 被冷落/想他/有点慌（note 用）'),
+    intensity: z.number().int().min(1).max(3).optional().describe('强度 1-3（note 用，默认 1）'),
+    kind: z.enum(['base', 'dynamic']).optional().describe('设哪种心情（set_mood/clear_mood 用，默认 dynamic）'),
+    word: z.string().optional().describe('心情词，如 有点闷/开心（set_mood 用）'),
+    reason: z.string().optional().describe('原因，一小句（set_mood 用）'),
+    until: z.string().optional().describe('动态心情什么时候失效（ISO；不填默认 6 小时后）'),
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ action, text, tag, intensity, kind, word, reason, until, token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'heart.op', args: { action, text, tag, intensity, kind, word, reason, until } }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '完成。' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `心绪操作失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_memory_search',
+  '一次性搜你自己的日记、日程、画像、心绪（比挨个翻快）。想回忆某件事、某个日期、某个人名时用；可以限定只搜某一类。',
+  {
+    query: z.string().describe('要搜的词/句子'),
+    kinds: z.array(z.enum(['diary', 'schedule', 'portrait', 'heart'])).optional().describe('只搜这几类；不填全搜'),
+    limit: z.number().int().min(1).max(15).optional().describe('返回几条，默认 8'),
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ query, kinds, limit, token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'memory.search', args: { query, kinds, limit } }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '没搜到。' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `搜索失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
+server.tool(
+  'qq_organ_status',
+  '看你这边器官的当前状态（日记几条、日程几条、画像几条、心情是什么、注入预算），调试用，闲聊时不用调。',
+  {
+    token: z.string().describe('会话令牌（唤醒提示词里的【会话令牌】）')
+  },
+  async ({ token }) => {
+    try {
+      const data = await agentApi('/api/socialV2/organs/tool', {
+        method: 'POST',
+        body: JSON.stringify({ tool: 'organ.status', args: {} }),
+        headers: { 'x-agent-token': token }
+      });
+      return { content: [{ type: 'text', text: data?.reply || '（无状态）' }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `查询失败：${error?.message ?? error}` }], isError: true };
     }
   }
 );
@@ -1368,6 +1534,31 @@ server.tool(
     }
   }
 );
+
+server.tool(
+  'qq_topup_qr',
+  '现场生成一张 DeepSeek API 充值二维码并发到当前会话（有人 @ 你说「打赏/赞助/赏你白饭吃」这类话时用）。内部会打开浏览器去 DeepSeek 充值页下单、截二维码、本地解码验证，再把图和一句说明**同一条**发出去，通常 20~60 秒。码 15 分钟内有效，只下单不付款。成功后整次回复冷却已被占用，**不要再补任何文字或表情**，直接收尾。result 含义：ok=已发出；need-login=需要本人在电脑上登录一次（登录窗已自动弹出），这轮先跟对方说一声；cooldown/busy=刚出过或还在出，别催；daily-limit=今天额度用完；capture-failed/invalid-qr/amount-failed/pay-failed/qr-timeout=平台页面没出码，让对方稍后再试。',
+  {
+    key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+    token: z.string().min(1).describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+    amount: z.string().optional().describe('可选：金额（元），不传按配置默认值'),
+    reason: z.string().max(120).optional().describe('可选：对方怎么说的，仅用于日志')
+  },
+  async ({ key, token, amount, reason }) => {
+    try {
+      const data = await agentApi('/api/socialV2/topup-qr', {
+        method: 'POST',
+        body: JSON.stringify({ key, amount: amount || '', reason: reason || '' }),
+        headers: { 'x-agent-token': token },
+        timeoutMs: 180000
+      });
+      return { content: [{ type: 'text', text: serializeModelData(data) }] };
+    } catch (error) {
+      return { content: [{ type: 'text', text: `出充值码失败：${error?.message ?? error}` }], isError: true };
+    }
+  }
+);
+
 
 server.tool(
   'qq_music_now',
@@ -1849,6 +2040,17 @@ if (cfg.socialV2?.tools?.getForwardMsg !== false) {
       }
     }
   );
+}
+
+// 从 qqagent 合并过来的纯工具型技能（帽子工厂 / 网络梗库 / B 站看片）。
+// 只注册不需要聊天上下文的工具；单个技能失败不影响 MCP server 启动。
+if (cfg.socialV2?.tools?.qqagentSkills !== false) {
+  await registerQqagentSkills(server, {
+    z,
+    rootDir: path.join(__dirname, 'qqagent-skills'),
+    getConfig,
+    log: (message) => console.error(message)
+  });
 }
 
 await server.connect(new StdioServerTransport());

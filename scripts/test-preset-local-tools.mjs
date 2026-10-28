@@ -24,7 +24,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
-import { collectDshToolNames as collectDshToolNamesShared } from './dsh-tool-names.mjs';
+import {
+  collectDshToolNames as collectDshToolNamesShared,
+  hasCurrentEvidence as hasCurrentEvidenceShared,
+} from './dsh-tool-names.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PRESETS_DIR = path.join(ROOT, 'dsh', 'agent-presets');
@@ -78,6 +81,15 @@ const LOCAL_EXECUTION_TOOLS = [
   'spawn_teammate', 'team_task_create', 'team_task_get', 'team_task_list', 'team_task_update',
   'plugin_manager',
   'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
+  // 0.2.1-rc.3（2026-10-25 对账）
+  // · dsh-tool-terminal：真正的本机 shell/pty 通道（rc.2 起进工具面，旧名单漏了）；
+  // · dsh-tool-session-query：跨会话读历史（= 读别人的聊天记录），按会话隔离处理；
+  // · dsh-experimental-tool-worktree：创建 git worktree（= 写本地仓库 + 可派生执行面）。
+  'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal',
+  'session_search', 'session_trace', 'session_event_read', 'session_event_search', 'session_event_trace',
+  'create_worktree',
+  // dsh-plugin-market：按远端索引安装插件 = 任意代码执行（2026-10-26 扫描时补发现的第 13 项）。
+  'plugin_market',
 ];
 
 /**
@@ -92,8 +104,10 @@ const LOCAL_EXECUTION_TOOLS = [
  * 现在只保留一条实现，两边不可能再漂移。
  */
 function collectDshToolNames() {
-  const { names } = collectDshToolNamesShared();
-  return names.size === 0 ? null : new Set(names.keys());
+  // rc.3 起 DSH 模块在 app.asar 里，普通 Node 读不到 ⇒ 唯一实现会自动改用 DSH 自带
+  // Electron 子进程扫描。扫不到安装/核心包时**抛错**（「无法核验」），本测试按下方的
+  // 「明确失败」处理——不能再像旧版那样静默跳过：跳过期间名单漂移不会被发现。
+  return collectDshToolNamesShared();
 }
 /** 允许出现在名单里、但不属于"本地执行"语义的名字（开发/注入器）。 */
 const DEV_TOOL_PREFIX = /^dev_/;
@@ -195,24 +209,57 @@ test('守卫导出的名单与本测试的清单一致（防两份名单各自�
   }
 });
 
+test('历史兼容项只表示「当前安装可以没有」，一旦出现必须判泄漏', async () => {
+  // 2026-10-26 的漏洞：probe-020-tool-list 用 `!legacy.has(name)` 排除历史兼容项，
+  // 于是 dsh_snapshot 等 5 个名字即使真的出现在最终工具清单里也会被判通过。
+  // 判据必须只有一条：名字在 RESTRICTED_TOOL_NAMES 里 = 泄漏（legacy 不豁免）。
+  const { findForbiddenToolNames, checkLegacyCoverage } = await import('./tool-surface-check.mjs');
+  for (const id of SIMULATION_PRESETS) {
+    const { dir } = readPreset(id);
+    const mod = await import(pathToFileURL(path.join(dir, 'qq-tool-restrict.mjs')).href);
+    const forbidden = new Set(mod.RESTRICTED_TOOL_NAMES ?? []);
+    const legacy = new Set(mod.LEGACY_OPTIONAL_TOOL_NAMES ?? []);
+    assert.ok(legacy.size > 0, `${id}: 守卫应导出 LEGACY_OPTIONAL_TOOL_NAMES`);
+
+    assert.deepEqual(checkLegacyCoverage(legacy, forbidden), [],
+      `${id}: 历史兼容项必须全部在禁止名单里，且泄漏判定必须能抓出来`);
+
+    // 模拟「legacy 名字混进最终清单」：必须全部判泄漏。
+    const injected = findForbiddenToolNames([...legacy, 'mcp__snowluma__qq_status'], forbidden);
+    assert.deepEqual(injected, [...legacy],
+      `${id}: legacy 名字出现在工具清单里时必须判泄漏（不得豁免）`);
+
+    // 放行的 MCP 工具不得误报。
+    assert.deepEqual(findForbiddenToolNames(['mcp__snowluma__qq_status'], forbidden), [],
+      `${id}: 放行的 MCP 工具不应被泄漏判定命中`);
+  }
+});
+
 test('守卫名单里的每个名字都是 DSH 真实注册的工具（防拼错假名静默失效）', async () => {
   // 为什么必须测：`tools.restrict()` 对未知名字会**抛错**，而守卫逐个 try/catch
   // 只打日志 ⇒ 拼错的名字 = **静默 no-op**。这正是本名单初版的真实缺陷：
   // pwsh_persistent / bash_persistent / cordis / goal_write / goal_read 五个假名
   // 让整批限制悄悄少生效，而套件当时全绿。
-  const dshNames = collectDshToolNames();
-  if (dshNames === null) {
-    console.log('  ⏭  跳过：未找到 DSH 工具包（设 DSH_TOOL_PACKAGES 指向 @deepseek-ai 目录即可启用）');
-    return;
+  let dshNames;
+  try {
+    dshNames = collectDshToolNames();
+  } catch (error) {
+    assert.fail(`无法核验守卫名单（${error?.message ?? error}）。装好 DSH 或用 DSH_TOOL_PACKAGES 指定包目录后重跑；`
+      + '「扫不到安装」不能当成「名单里全是假名」。');
   }
+  const current = new Set(
+    [...dshNames.names].filter(([, sources]) => hasCurrentEvidenceShared(sources)).map(([n]) => n),
+  );
   for (const id of SIMULATION_PRESETS) {
     const { dir } = readPreset(id);
     const mod = await import(pathToFileURL(path.join(dir, 'qq-tool-restrict.mjs')).href);
+    const legacy = new Set(mod.LEGACY_OPTIONAL_TOOL_NAMES ?? []);
     const fabricated = mod.RESTRICTED_TOOL_NAMES
-      .filter((n) => !DEV_TOOL_PREFIX.test(n) && !dshNames.has(n));
+      .filter((n) => !DEV_TOOL_PREFIX.test(n) && !legacy.has(n) && !current.has(n));
     assert.deepEqual(fabricated, [],
       `${id}: 以下名字在 DSH 已安装的工具包里找不到 ⇒ restrict 会抛错并被吞掉，`
-      + `限制静默失效：${fabricated.join(', ')}`);
+      + `限制静默失效：${fabricated.join(', ')}`
+      + '（若确属「可选插件工具/旧版 DSH 才有的名字」，应显式登记在 LEGACY_OPTIONAL_TOOL_NAMES，别删名单）');
   }
 });
 

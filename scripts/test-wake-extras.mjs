@@ -4,6 +4,7 @@ import {
   PRIVATE_SKIP_LINE,
   privateSkipLine,
   privateSkipProbabilityOf,
+  skipProbabilityForSession,
 } from '../src/wake-extras.mjs';
 
 // 1. 概率夹取
@@ -39,4 +40,26 @@ for (let i = 0; i < 2000; i += 1) {
 }
 assert.ok(hits >= 280 && hits <= 320, `命中数 ${hits} 不在 280~320`);
 
-console.log('wake-extras: 5 项通过');
+// 6. 会话级覆盖：配了的 key 用覆盖值，没配的回落全局；非法值当没配
+const wakeWithSession = {
+  privateSkipProbability: 0.15,
+  sessionSkipProbability: { 'private:10001': 0, 'private:10002': 1 },
+};
+assert.equal(skipProbabilityForSession(wakeWithSession, 'private:10001'), 0);
+assert.equal(skipProbabilityForSession(wakeWithSession, 'private:10002'), 1);
+assert.equal(skipProbabilityForSession(wakeWithSession, 'private:99999'), 0.15);
+assert.equal(skipProbabilityForSession(wakeWithSession, 'group:1'), 0.15);
+assert.equal(skipProbabilityForSession({ privateSkipProbability: 0.15 }, 'private:10001'), 0.15);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: { 'private:1': '0.4' } }, 'private:1'), 0.4);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: { 'private:1': 7 } }, 'private:1'), 1);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: { 'private:1': -2 } }, 'private:1'), 0);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: { 'private:1': 'abc' } }, 'private:1'), 0.15);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: { 'private:1': null } }, 'private:1'), 0.15);
+assert.equal(skipProbabilityForSession({ sessionSkipProbability: ['x'] }, 'private:1'), 0.15);
+// 覆盖成 0 之后，即使 roll=0 也不该再出现「可以不回」
+assert.equal(
+  privateSkipLine({ key: 'private:10001', reason: 'message', probability: skipProbabilityForSession(wakeWithSession, 'private:10001'), roll: 0 }),
+  '',
+);
+
+console.log('wake-extras: 6 项通过');

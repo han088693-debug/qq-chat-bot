@@ -34,6 +34,32 @@ export function extractForwardIds(segments) {
   return out;
 }
 
+// QQ 卡片消息（json 段）里通常藏着分享链接：小黑盒/B站/知乎等 App「分享到 QQ」都是这种。
+// 旧实现一律只回「[卡片消息]」——模型拿不到 URL，也就没法打开原帖看内容（2026-10-24 实测：
+// 管理员发小黑盒帖子，机器人只能说「打不开」）。这里把标题、描述、跳转地址抠出来。
+// 只解析、不访问网络；标题/描述可能与正文不符，模型仍需自行判断可信度。
+export function cardTextFromData(segData) {
+  const raw = segData?.data ?? segData ?? '';
+  let obj = raw;
+  if (typeof obj === 'string') {
+    const s = obj.trim();
+    if (!/^[{[]/.test(s)) return '';
+    try { obj = JSON.parse(s); } catch { return ''; }
+  }
+  if (!obj || typeof obj !== 'object') return '';
+  const clean = (v, max) => String(v ?? '').replace(/[\u0000-\u001f\u007f\u2028\u2029]+/g, ' ').trim().slice(0, max);
+  const meta = obj.meta ?? {};
+  const news = meta.news ?? meta.detail_1 ?? meta.summary ?? meta.base ?? {};
+  const title = clean(news.title ?? obj.title ?? '', 60);
+  const desc = clean(news.desc ?? '', 100);
+  const url = clean(news.jumpUrl ?? news.qqdocurl ?? obj.jumpUrl ?? '', 500);
+  const bits = [];
+  bits.push(title ? `[卡片消息：${title}]` : '[卡片消息]');
+  if (desc && desc !== title) bits.push(desc);
+  if (/^https?:\/\//i.test(url)) bits.push(`链接 ${url}`);
+  return bits.join(' ');
+}
+
 function segmentText(seg) {
   if (typeof seg === 'string') return seg;
   if (!seg || typeof seg !== 'object') return '';
@@ -48,7 +74,7 @@ function segmentText(seg) {
     case 'file': return `[文件${d.name ?? ''}]`;
     case 'reply': return '[引用]';
     case 'forward': return '[转发]';
-    case 'json': return '[卡片消息]';
+    case 'json': return cardTextFromData(d) || '[卡片消息]';
     default: return `[${seg.type ?? '未知'}]`;
   }
 }

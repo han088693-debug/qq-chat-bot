@@ -50,3 +50,13 @@ iPhone 教程使用 [ucsandman/SideTap](https://github.com/ucsandman/SideTap) �
 发布时本机安装的两个 `@snowluma/*` 包声明为 `SEE LICENSE IN LICENSE`，在所检查的安装目录中没有找到附带许可文件。这里记录这一事实，不据此推定第三方授权范围。使用或再分发前应查看 [SnowLuma 上游](https://github.com/SnowLuma/SnowLuma)、相应 npm 包及其最新许可说明。
 
 根 LICENSE 后半部分包含上游作者的第三方说明与讨论；保留文本不代表本项目获得了额外的第三方许可。此仓库只提供声明的代码与模板，不提供任何模型服务额度或平台账号。
+
+## jsQR
+
+打赏二维码模块包含 [cozmo/jsQR](https://github.com/cozmo/jsQR) 的解码器，使用 Apache License 2.0。原许可全文逐字节保存在 [src/topup-qr/vendor/LICENSE.jsQR](src/topup-qr/vendor/LICENSE.jsQR)，不以本项目根目录的 MIT 许可替代。
+
+2026-10-28 从官方仓库核对版本 1.4.0：提交 [34d8eec1ec5d85496f3948ff02fcfe6406f89d81](https://github.com/cozmo/jsQR/commit/34d8eec1ec5d85496f3948ff02fcfe6406f89d81) 的 package.json 声明版本 1.4.0 和 Apache-2.0。该提交的 [dist/jsQR.js](https://github.com/cozmo/jsQR/blob/34d8eec1ec5d85496f3948ff02fcfe6406f89d81/dist/jsQR.js) 与本仓库 src/topup-qr/vendor/jsQR.cjs 逐字节相同（256885 字节）；仅文件名后缀改为 .cjs 以适配本仓库的 ESM 配置，解码器内容未修改。
+
+- 解码器 SHA-256：bc40c8a15196236b2314db0856f72ca0b49980cd5413b8c852a7349f5fee0859
+- 解码器 Git blob SHA-1：429896a9d087eb3977cf67521f738d01af17c808
+- [同一提交的 LICENSE](https://github.com/cozmo/jsQR/blob/34d8eec1ec5d85496f3948ff02fcfe6406f89d81/LICENSE) SHA-256：c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08

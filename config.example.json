@@ -12,6 +12,18 @@
   "role": {
     "maxInjectChars": 6000
   },
+  "organs": {
+    "_说明": "器官系统（日记/日程/画像/心绪）总开关。enabled=false 时工具会被明确拒绝，且不写任何记忆；shadow=true 时工具照常可用、只记录不注入；inject 是提示词里各器官的字数上限。改完必须重启桥接进程才生效；环境变量 ORGANS_OFF=1 会强制关闭并优先于这里。新装默认开启。",
+    "enabled": true,
+    "shadow": false,
+    "inject": {
+      "total": 540,
+      "heart": 150,
+      "portrait": 120,
+      "diary": 120,
+      "schedule": 140
+    }
+  },
   "snowluma": {
     "wsUrl": "ws://127.0.0.1:3001",
     "httpUrl": "http://127.0.0.1:3000",
@@ -102,6 +114,11 @@
     "longGapMaxMs": 10000
   },
   "socialV2": {
+    "topupQr": {
+      "_说明": "可选充值二维码功能，公开配置默认关闭；启用后会在本机浏览器登录充值平台并生成待支付二维码。",
+      "enabled": false,
+      "openLoginWindow": false
+    },
     "enabled": true,
     "autoReplyCheckMs": 30000,
     "agentPreset": "qq-chat-v2",
@@ -136,7 +153,8 @@
       "stickerNote": true,
       "collectSticker": true,
       "getSelfImage": true,
-      "sendVoice": false
+      "sendVoice": false,
+      "topupQr": false
     },
     "wake": {
       "defaultMode": "diving",
@@ -285,6 +303,8 @@
     "sessionPolicies": {},
     "crossMemory": {
       "enabled": false,
+      "includeRecentMessages": false,
+      "autoRegister": false,
       "ttlHours": 48,
       "maxPeople": 3,
       "includeOwnerSource": false,

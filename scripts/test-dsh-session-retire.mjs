@@ -21,10 +21,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { NodeApiClient, unwrap, discoverDshLaunchToken } from '../src/dsh-client.js';
+import { resolveDshHomeForServer } from './dsh-server-home.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const BASE = process.env.DSH_BASE_URL || 'http://127.0.0.1:3080';
+// 3080 实例的 DSH_HOME 是 <kit>/dsh-data（不是 ~/.dsh）——先实测定位，
+// 否则 NodeApiClient 会用错误的签名密钥铸造 Cookie，所有 RPC 一路 401。
+const homeProbe = await resolveDshHomeForServer(BASE);
 
 let pass = 0, fail = 0;
 const results = [];
@@ -154,8 +158,9 @@ try {
     check('stopSessionWork 报告移除了待处理项', typeof retire?.removed === 'number' && retire.removed >= 1, JSON.stringify(retire));
   } else {
     // 竞态：agent 可能在两次 prompt 之间就把第一条跑完了，第二轮直接进 turn。
-    // 这不是失败，但必须让人看见这条闸门本次**没有被覆盖**。
-    check('排队中的消息出现在 inbox 投影里', true, '⏭ 未抓到 pending 窗口（agent 跑得太快），本项覆盖为空——不是通过');
+    // 以前这里记成「✅ 通过（⏭ 未覆盖）」——等于让「退役会清空待处理项」这条关键行为
+    // 在完全没被验证的情况下报绿。现在按失败记：没观察到 pending 就是没覆盖（2026-10-26 修）。
+    check('排队中的消息出现在 inbox 投影里（必须实际观察到 pending）', false, '未抓到 pending 窗口（agent 跑得太快），本项未覆盖');
     try { retire = await api.stopSessionWork(sessionId); }
     catch (error) { retireError = error; }
     check('stopSessionWork 成功返回（不抛 baseline 结构错）', retireError === null, retireError?.message ?? '');

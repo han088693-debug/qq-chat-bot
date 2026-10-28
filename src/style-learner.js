@@ -252,15 +252,16 @@ export function applyStyleLearning(st, result, now = Date.now()) {
 }
 
 /** 注入到唤醒提示词里的「学到的风格」段落（没有内容时返回空串）。 */
-export function formatStyleInjection(st, maxChars = 1200) {
+export function formatStyleInjection(st, maxChars = 1200, opts = {}) {
   if (!st) return '';
+  const isGroup = opts.group !== false;
   const lines = [];
   const style = Array.isArray(st.styleNotes) ? st.styleNotes.filter(Boolean) : [];
   const avoid = Array.isArray(st.styleAvoid) ? st.styleAvoid.filter(Boolean) : [];
   const fewshots = Array.isArray(st.fewshots) ? st.fewshots.filter((x) => x && x.user && x.bot) : [];
   const affection = (st.affection && typeof st.affection === 'object' && !Array.isArray(st.affection)) ? st.affection : {};
   if (style.length) {
-    lines.push('【学到的说话风格（本群）】');
+    lines.push(isGroup ? '【学到的说话风格（本群）】' : '【学到的说话风格】');
     for (const item of style.slice(-STYLE_MAX)) lines.push(`- ${item}`);
   }
   if (avoid.length) {
@@ -268,12 +269,12 @@ export function formatStyleInjection(st, maxChars = 1200) {
     for (const item of avoid.slice(-AVOID_MAX)) lines.push(`- ${item}`);
   }
   if (fewshots.length) {
-    lines.push('【参考例句（改写自本群真实对话，不要照抄）】');
-    for (const pair of fewshots.slice(-FEWSHOT_MAX)) lines.push(`- 群友：${pair.user} → 你：${pair.bot}`);
+    lines.push(isGroup ? '【参考例句（改写自本群真实对话，不要照抄）】' : '【参考例句（改写自真实对话，不要照抄）】');
+    for (const pair of fewshots.slice(-FEWSHOT_MAX)) lines.push(`- ${isGroup ? '群友' : '对方'}：${pair.user} → 你：${pair.bot}`);
   }
   const names = Object.keys(affection);
   if (names.length) {
-    lines.push('【群友关系】');
+    lines.push(isGroup ? '【群友关系】' : '【你和对方】');
     for (const name of names.slice(-AFFECTION_MAX)) {
       const item = affection[name] || {};
       const score = Number(item.score) || 0;

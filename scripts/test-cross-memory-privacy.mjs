@@ -42,7 +42,7 @@ test('existing cross-chat data is not injected without explicit enablement', () 
   }));
 
 test('explicit enablement permits registered peers but excludes owner and groups', () =>
-  fixture({ enabled: true }, h => {
+  fixture({ enabled: true, includeRecentMessages: true }, h => {
     const text = h.formatCrossMemoryV2('private:10002');
     assert.match(text, /PEER_PRIVATE_MARKER/);
     assert.doesNotMatch(text, /OWNER_PRIVATE_MARKER|GROUP_PRIVATE_MARKER/);
@@ -50,14 +50,14 @@ test('explicit enablement permits registered peers but excludes owner and groups
   }));
 
 test('turning cross-chat memory off stops further injection immediately', () =>
-  fixture({ enabled: true }, h => {
+  fixture({ enabled: true, includeRecentMessages: true }, h => {
     assert.match(h.formatCrossMemoryV2('private:10002'), /PEER_PRIVATE_MARKER/);
     h.cfg.socialV2.crossMemory.enabled = false;
     assert.equal(h.formatCrossMemoryV2('private:10002'), '');
   }));
 
 test('an empty current private allowlist excludes registered historical peers', () =>
-  fixture({ enabled: true }, h => {
+  fixture({ enabled: true, includeRecentMessages: true }, h => {
     assert.match(h.formatCrossMemoryV2('private:10002'), /PEER_PRIVATE_MARKER/);
     h.cfg.allow.private = [];
     assert.equal(h.formatCrossMemoryV2('private:10002'), '');

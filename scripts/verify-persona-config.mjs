@@ -4,7 +4,11 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { dshModulesDir } from './dsh-modules.mjs';
+import { dshModulesDir, ensureElectronRuntime } from './dsh-modules.mjs';
+
+// 0.2.1-rc.3 起 DSH 模块在 app.asar 里：普通 Node 读不到，必须用 DSH 自带
+// Electron 重跑本脚本（可能不返回）。放在任何按路径 import 之前。
+ensureElectronRuntime();
 
 const DSH_MODULES = dshModulesDir();
 

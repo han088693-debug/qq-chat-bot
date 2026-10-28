@@ -1,5 +1,6 @@
 // Safe audit suite: fixtures and mocks only, never production QQ/DSH.
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
@@ -73,8 +74,84 @@ const tests = [
   //   · 静默检测不得冒充 hook 检测（心跳是 SnowLuma 本地定时器无条件发的）；
   //   · 客户端库版本不得低于 bot_status 出现的版本。
   'test-snowluma-upstream-health.mjs',
+  // 社交 v2 的离线新增能力（此前只在各自文件里跑，主审计没覆盖）：
+  // 表情筛选/品味/额度、发送去重、出站人味过滤、唤醒骰子、人设卡按需注入、
+  // 人味仪表盘、插件宿主、风格学习、@ 回复概率。
+  'test-at-reply-probability.mjs',
+  'test-outgoing-filter.mjs',
+  'test-persona-audit.mjs',
+  'test-plugin-host.mjs',
+  'test-reply-interval-local.mjs',
+  'test-sticker-memory-trends.mjs',
+  'test-sticker-optimization.mjs',
+  'test-stickers.mjs',
+  'test-style-learner.mjs',
+  'test-wake-extras.mjs',
+  // 主动起话的时段计划（按会话窗口：周末/跨午夜/边界/不把检查排到窗口外）。
+  'test-proactive-plan.mjs',
+  'test-wake-role-card.mjs',
+  'test-wake-role-inject.mjs',
+  // 群聊峰谷唤醒：按群取概率、跨零点窗口、边界与未列群回落（纯函数）。
+  'test-wake-peak.mjs',
+  // 跨会话记忆的隐私边界（默认关闭/显式授权/不搬原文）与隐私扫描器自测。
+  'test-cross-memory.mjs',
+  'test-privacy-scan.mjs',
 ];
 let failed = 0;
+// 登记检查（脚本是否都登记进套件）与脚本执行结果是两类失败，必须分开统计：
+// 混在一起会得出「47/53 scripts passed」这种把登记失败也算成脚本失败的口径。
+let registryFailed = 0;
+
+// 元测试：scripts/test-*.mjs 必须登记在主审计清单里，或在下面的显式豁免清单里
+// （每条写明为什么不能进离线审计）。新增测试忘了登记时这里直接失败，避免
+// 「主审计全绿，但新功能根本没跑」。
+const NOT_IN_AUDIT = new Map([
+  ['test-safe-fetch-proxy-policy.mjs', '独立离线套件 npm run test:maintenance'],
+  ['test-archive-stale-social-v2.mjs', '独立离线套件 npm run test:maintenance'],
+  ['test-runtime-maintenance.mjs', '独立离线套件 npm run test:maintenance'],
+  ['test-optional-modules.mjs', '独立离线套件 npm run test:optional'],
+  ['test-optional-phone.mjs', '独立离线套件 npm run test:optional'],
+  ['test-qzone-patrol.mjs', '独立离线套件 npm run test:patrol'],
+  ['test-qzone-patrol-integration.mjs', '独立离线套件 npm run test:patrol'],
+  ['test-qzone-social.mjs', '独立离线套件 npm run test:patrol'],
+  ['test-qzone-watcher.mjs', '独立离线套件 npm run test:patrol'],
+  ['test-session-api.mjs', '独立离线套件 npm run test:session-features'],
+  ['test-cross-memory-privacy.mjs', '独立离线套件 npm run test:r5'],
+  ['test-music-now.mjs', '依赖本机 Windows 媒体会话（GSMTC），CI/无播放器环境跑不了'],
+  ['test-vision-media.mjs', '读实时 config.json 并依赖真实 DNS/代理分支'],
+  ['test-onebot-connection.mjs', '需要本机 OneBot/SnowLuma 网关'],
+  ['test-forward.mjs', '需要真实合并转发数据'],
+  ['test-dsh-auth.mjs', '需要本机 DSH 实例'],
+  ['test-dsh-v2-wait.mjs', '需要本机 DSH 实例'],
+  ['test-dsh-session-retire.mjs', '需要本机 DSH 实例'],
+  ['test-v2-wait.mjs', '需要本机 DSH 实例'],
+  ['test-setup-dsh-idempotent.mjs', '会写用户 ~/.dsh 配置，属于手动验收'],
+  ['test-agent-preset-patches.mjs', '改仓库 patch 文件，属于发布流程'],
+  ['test-console-ui.mjs', '需要浏览器/本地服务'],
+  ['test-console.mjs', '需要本地控制台服务'],
+  ['test-mcp-exec.mjs', 'MCP 子进程集成，需要本机宿主环境'],
+  ['test-mcp-host.mjs', 'MCP 宿主集成，需要本机宿主环境'],
+  ['test-mcp-safe.mjs', 'MCP 集成，需要本机宿主环境'],
+  ['test-mcp-servers-stdio.mjs', 'MCP stdio 集成，需要本机宿主环境'],
+  ['test-mcp-web-search.mjs', '联网搜索集成'],
+  ['test-voice-preview.mjs', '需要人工试听'],
+]);
+{
+  const registered = new Set(tests);
+  const all = fs.readdirSync(path.join(root, 'scripts'))
+    .filter((f) => /^test-.*\.mjs$/.test(f) && f !== 'test-audit.mjs');
+  const missing = all.filter((f) => !registered.has(f) && !NOT_IN_AUDIT.has(f));
+  const stale = [...NOT_IN_AUDIT.keys()]
+    .filter((f) => registered.has(f) || !fs.existsSync(path.join(root, 'scripts', f)));
+  if (missing.length || stale.length) {
+    registryFailed++;
+    if (missing.length) console.error(`FAILED audit registry: 未登记 ${missing.join(', ')}`);
+    if (stale.length) console.error(`FAILED audit registry: 豁免清单失效 ${stale.join(', ')}`);
+  } else {
+    console.log(`Audit registry: ${all.length} 个 test 脚本已分类（${registered.size} 个在套件里，${NOT_IN_AUDIT.size} 个显式豁免）。`);
+  }
+}
+
 for (const test of tests) {
   console.log(`\nRunning ${test}`);
   const result = spawnSync(process.execPath, [path.join(root, 'scripts', test)], {
@@ -87,4 +164,7 @@ for (const test of tests) {
   }
 }
 console.log(`\nAudit suite: ${tests.length - failed}/${tests.length} scripts passed.`);
-process.exitCode = failed ? 1 : 0;
+if (registryFailed) {
+  console.log(`Audit registry: FAILED — 登记检查与脚本执行分开统计，不计入上面的脚本通过数。`);
+}
+process.exitCode = (failed || registryFailed) ? 1 : 0;

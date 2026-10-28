@@ -43,8 +43,17 @@ export function buildSessionRouterFromOverrides({ ownerQQ = null, currentMode = 
   // installs `qq-chat-v2` instead. Point the fallback at the preset the mode the
   // bridge actually runs (e.g. `reserved2`) resolves to, so a policy read for a
   // conversation without an override names a preset that exists.
-  const requestedPresets = presetTable[currentMode];
-  if (requestedPresets) baseState.defaults = { ...baseState.defaults, preset: requestedPresets[0] };
+  //
+  // defaults.mode 已经被归一成 simulation（reserved/chat/closed-agent 都会折过来），
+  // 候选 preset 必须落在 defaults.mode 的允许表里：否则 currentMode='reserved' 时
+  // 会拿 'qq-chat' 配 simulation，默认策略校验直接抛错，控制台连读都读不出来。
+  const defaultMode = baseState.defaults.mode;
+  const defaultPresets = presetTable[defaultMode] ?? [];
+  const requestedPresets = presetTable[currentMode] ?? [];
+  const fallbackPreset = defaultPresets.includes(requestedPresets[0])
+    ? requestedPresets[0]
+    : defaultPresets[0];
+  if (fallbackPreset) baseState.defaults = { ...baseState.defaults, preset: fallbackPreset };
 
   const conversations = {};
   for (const [rawKey, record] of Object.entries(overrides)) {

@@ -3,7 +3,7 @@ import { probeCookie, probeRpc, probeWorkspaceDir } from './probe-auth.mjs';
 
 // 鉴权与 RPC 引导统一走 probe-auth.mjs（旧的「读 guard 日志抓 launch token」在
 // DSH 0.1.7 起已失效，会让探针一律 401 —— 见该文件头部说明）。
-const rpc = probeRpc(probeCookie());
+const rpc = probeRpc(await probeCookie());
 const sh = (r, n = 400) => r.ok ? JSON.stringify(r.value).slice(0, n) : `${r.error.code}: ${r.error.message}`;
 
 // 探测工作区建在系统临时目录：state/ 的 ACL 被收紧过，沙箱里写不进去。

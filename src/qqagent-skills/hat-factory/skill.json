@@ -1,0 +1,21 @@
+{
+  "id": "hat-factory",
+  "name": "帽子工厂",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "category": "utility",
+  "enabledByDefault": true,
+  "description": "群里被喊\"扣帽子\"时按档吐帽子词，只留形容词、不带任何话术头尾：扣帽子=随机一个，扣帽子+=一小段，扣帽子++=从\"叛徒\"起的全部。",
+  "entry": "index.js",
+  "permissions": [],
+  "prompt": {
+    "sections": [
+      {
+        "id": "main",
+        "title": "",
+        "content": "群里有人（尤其 @你）说\"扣帽子\"\"给XX扣帽子\"\"扣帽子+\"\"扣帽子++\"时调用 hat_factory：target 填被扣帽子的人，mode 填 single（扣帽子，随机一个词）/ short（扣帽子+，一小段）/ full（扣帽子++，从叛徒起的全部）。返回的就是纯词表，不要自己再加\"我们这儿是帽子工厂\"那种开头或结尾。拿到返回文本用 send_message 发出，知道对方 QQ 号就作为 atUserId 传，正文别重复 @。一次只扣一个人，别主动乱扣。",
+        "priority": 40
+      }
+    ]
+  }
+}

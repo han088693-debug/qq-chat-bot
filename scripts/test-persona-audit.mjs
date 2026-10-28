@@ -199,7 +199,9 @@ function message(seq, isSelf, text, time = 1700000000000 + seq * 60000) {
 
   const report = formatAuditReport(m);
   assert.match(report, /人味仪表盘 · private:10001/);
-  assert.match(report, /🔴 必回率 100%/);
+  // R8-C：及时接住明确提问不再算「乒乓反射」——必回率高但提问都接住要给正反馈。
+  assert.match(report, /🟢 必回率 100%/);
+  assert.match(report, /该接的接住了/);
   assert.match(report, /工具名\/链接\s+1 条/);
 
   const noKey = collectPersonaMetrics({ stateDir: dir });

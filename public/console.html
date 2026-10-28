@@ -2053,6 +2053,7 @@ tr:last-child td {
 .audit-chip.bad { border-color:#c0392b; color:#c0392b }
 .audit-chip.warn { border-color:#b8860b; color:#8a6508 }
 .audit-chip.good { border-color:#2e7d4f; color:#2e7d4f }
+.audit-chip.info { border-color:#8a8a8a; color:#6b6b6b }
 .audit-report {
   min-height:240px;
   white-space:pre;
@@ -2252,6 +2253,7 @@ button:active:not(:disabled) {
       <button data-view="persona" class="nav-item"><span class="nav-icon" aria-hidden="true">◉</span>人格与角色</button>
       <div class="nav-label">聊天行为</div>
       <button data-view="social-v2" class="nav-item"><span class="nav-icon" aria-hidden="true">◈</span>二代仿真<span class="nav-note">V2</span></button>
+      <button data-view="organs" class="nav-item"><span class="nav-icon" aria-hidden="true">✿</span>器官与记忆</button>
       <button data-view="social-v1" class="nav-item"><span class="nav-icon" aria-hidden="true">◇</span>一代仿真<span class="nav-note">V1</span></button>
       <button data-view="slang" class="nav-item"><span class="nav-icon" aria-hidden="true">▤</span>黑话词库</button>
       <div class="nav-label">管理</div>
@@ -2365,6 +2367,7 @@ button:active:not(:disabled) {
 <section id="section-persona" data-page="persona" class="card span-all">
       <h2>人格与角色</h2>
       <div class="meta">当前人格：<span id="roleText">-</span> ｜ 状态：<span id="roleModeText">-</span></div>
+      <div class="meta" id="roleInjectionNote">注入形态：-</div>
 
       <div class="layer-note">
         <strong>两层提示词的分工</strong>
@@ -2474,6 +2477,7 @@ button:active:not(:disabled) {
       </div>
       <div class="row">
         <label style="flex:1">普通消息沉默概率</label><input type="number" id="sSkipProb" step="0.05" min="0" max="1" style="width:80px">
+        <span class="meta" style="flex:2;color:#e0af68">注：owner 私聊已被 sessionSkipProbability 固定为 0（不掷骰子）；这一项只影响其余私聊与群。</span>
       </div>
       <div class="row">
         <label style="flex:1">抬杠时退让概率</label><input type="number" id="sSurrenderProb" step="0.05" min="0" max="1" style="width:80px">
@@ -2592,6 +2596,7 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="stickerNote"> <span><b>qq_sticker_note</b><span class="meta">给表情记录本地含义/标签/用法</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="setStickerRemark"> <span><b>qq_set_sticker_remark</b><span class="meta">修改 QQ 官方表情备注（默认禁用，慎用）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendVoice"> <span><b>qq_send_voice / qq_list_voices</b><span class="meta">发送语音条（只能发语音库里的音频；偶然而为的强表达）</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="topupQr"> <span><b>qq_topup_qr</b><span class="meta">打赏出码：现场给 DeepSeek 充值页下单、截二维码发到会话（只下单不付款，码 15 分钟有效）</span></span></label>
       </div>
       <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
@@ -2664,6 +2669,22 @@ button:active:not(:disabled) {
       </div>
 
       </div></details>
+<details class="settings-group"><summary>群聊峰谷概率（按时间覆盖普通消息概率）</summary><div class="settings-content">
+      <div class="row">
+        <label style="flex:1">启用峰谷调度</label><input type="checkbox" id="v2PeakEnabled" style="width:auto">
+        <label style="flex:1">高峰开始</label><input type="time" id="v2PeakStart" style="width:110px">
+        <label style="flex:1">高峰结束</label><input type="time" id="v2PeakEnd" style="width:110px">
+      </div>
+      <div class="meta" style="margin:6px 0">
+        高峰窗口外一律按低谷概率；启用后覆盖每个群「普通消息」的随机唤醒概率（会话里 qq_set_wake_config 的 probability 不再影响随机唤醒）。@ / 名字 / 关键词 / 提问 / 拍一拍不受影响。
+      </div>
+      <div id="v2PeakGroups"></div>
+      <div class="row" style="margin-top:8px">
+        <input type="text" id="v2PeakAddGroupId" placeholder="群号，如 100107" style="width:180px">
+        <button type="button" id="v2PeakAddGroupBtn">添加群</button>
+        <span class="meta">未列出的群仍用各自 probability；百分比按 0–100 填写。</span>
+      </div>
+      </div></details>
 <details class="settings-group"><summary>发送限制</summary><div class="settings-content">
       <div class="meta" style="margin-bottom:8px">二代不再按空格自动拆条；AI 要分多条必须显式传数组或用 qq_send_burst。</div>
       <div class="row">
@@ -2723,7 +2744,7 @@ button:active:not(:disabled) {
       </div>
       <div class="row">
         <label style="flex:1">安静阈值（分）</label><input type="number" id="v2ProactiveIdleThreshold" min="1" style="width:80px">
-        <label style="flex:1">触发概率</label><input type="number" id="v2ProactiveProbability" step="0.05" min="0" max="1" style="width:80px">
+        <span class="meta" style="flex:2">二代主动按「检查间隔 + 安静阈值 + 每日额度」决定是否叫醒，没有随机概率。旧的概率项已停用，不再提供设置。</span>
       </div>
 
       </div></details>
@@ -2737,6 +2758,9 @@ button:active:not(:disabled) {
         <label style="flex:1">提示中列出常用表情数</label><input type="number" id="v2StickerPromptMax" min="1" max="30" style="width:90px">
         <label style="flex:1">在 prompt/唤醒里附带表情摘要</label><input type="checkbox" id="v2StickerIncludePrompt" style="width:auto">
         <span class="meta" style="flex:2">关闭后 AI 仍可主动调用 qq_list_stickers，只是不主动喂到上下文。</span>
+      </div>
+      <div class="row">
+        <span class="meta" style="flex:1;color:#e0af68" id="v2StickerOwnerNote">注：上面两项只影响其余会话。owner 私聊走 privateMaxStickers（默认 4 张），且不再附表情品味摘要——这里改成 24 也不会让它多列。</span>
       </div>
       <div class="row">
         <label style="flex:1">AI 收藏表情</label><input type="checkbox" id="v2StickerCollectEnabled" style="width:auto">
@@ -2844,6 +2868,63 @@ button:active:not(:disabled) {
       <div class="meta" style="margin-top:4px">修改上面任意推荐/默认参数后，必须点这个按钮才会持久化；保存后会自动应用到仍使用默认唤醒配置的会话，重启后仍然保留。</div>
 
       </div></section>
+<section id="section-organs" data-page="organs" class="card span-all">
+  <h2>器官与记忆</h2>
+  <div class="meta">它现在记得什么、心里是什么状态、每次醒来往提示词里塞了什么。数据来自 <code>state/organs/</code>：日记（四档位，会自然变淡）、日程（白天计划/睡前复盘）、画像（我眼里的他）、心绪（自我认知 / 心情底色 / 攒着的情绪）。</div>
+  <div class="row" style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <select id="organSessionSelect" style="flex:1;min-width:220px"><option value="">选择会话…</option></select>
+    <button id="organRefresh">刷新</button>
+    <button id="organSettlePreview">预演今晚结算</button>
+    <label class="meta" style="display:flex;align-items:center;gap:4px">事件日期 <input type="date" id="organTraceDay"></label>
+    <span class="meta" id="organMeta"></span>
+  </div>
+  <div id="organSwitchBox" class="meta" style="margin-top:10px;line-height:1.7">—</div>
+  <div id="organSettleBox" style="display:none;margin-top:10px">
+    <h3 style="margin:0 0 6px">今晚结算会发生什么（只读预演）</h3>
+    <pre id="organSettleText" class="log-view" style="max-height:300px">—</pre>
+  </div>
+  <div id="organConsolBox" style="display:none;margin-top:10px">
+    <h3 style="margin:0 0 6px">夜间沉淀（只读）</h3>
+    <pre id="organConsolText" class="log-view" style="max-height:320px">—</pre>
+    <div class="row" id="organConsolActions" style="display:none;margin-top:8px;gap:6px">
+      <button id="organConsolApply" class="small">写回这批候选</button>
+      <button id="organConsolDiscard" class="small danger">丢弃</button>
+    </div>
+  </div>
+  <div id="organEditBox" style="display:none;margin-top:10px">
+    <h3 style="margin:0 0 6px">人工修订（改掉记错的）</h3>
+    <div class="meta">直接改 / 删，立刻影响下一次唤醒的注入，也会影响夜间沉淀的去重；操作日志会记到桥接日志。</div>
+    <div class="row" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+      <select id="organEditKind" style="width:auto">
+        <option value="diary">日记</option>
+        <option value="portrait">画像</option>
+        <option value="schedule">日程</option>
+        <option value="heart">心绪（自我认知）</option>
+      </select>
+      <input id="organEditId" placeholder="条目 id（可从下面列表复制；心绪不用填）" style="flex:1;min-width:200px">
+      <input id="organEditText" placeholder="新内容" style="flex:2;min-width:220px">
+      <button id="organEditSave" class="small">保存修改</button>
+      <button id="organEditDelete" class="small danger">删除</button>
+      <button id="organEntriesRefresh" class="small">刷新列表</button>
+    </div>
+    <div class="row" style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+      <input id="organRelSubject" placeholder="称呼谁（subject，如 对方）" style="flex:0 1 170px">
+      <input id="organRelAddress" placeholder="称呼（≤20 字）" style="flex:1;min-width:130px">
+      <input id="organRelNicknames" placeholder="昵称，逗号分隔（≤3）" style="flex:1;min-width:150px">
+      <input id="organRelAvoid" placeholder="别叫/别碰，逗号分隔（≤5）" style="flex:1;min-width:170px">
+      <input id="organRelOkay" placeholder="可以聊，逗号分隔（≤5）" style="flex:1;min-width:170px">
+      <button id="organRelSave" class="small">保存称呼与边界</button>
+      <button id="organRelDelete" class="small danger">删除</button>
+    </div>
+    <pre id="organEntriesText" class="log-view" style="max-height:320px;margin-top:8px">—</pre>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px;margin-top:12px">
+    <div><h3 style="margin:0 0 6px">这次唤醒注入了什么（注入预算内）</h3><pre id="organInjection" class="log-view" style="max-height:320px">—</pre></div>
+    <div><h3 style="margin:0 0 6px">各器官状态</h3><pre id="organStatus" class="log-view" style="max-height:320px">—</pre></div>
+  </div>
+  <h3 style="margin:14px 0 6px">今天的事件（注入 / 结算 / 出错）</h3>
+  <pre id="organTrace" class="log-view" style="max-height:360px">—</pre>
+</section>
 <section id="section-slang" data-page="slang" class="card span-all">
       <h2>群聊黑话 / 网络用语库</h2>
       <div class="meta">DSH 会从群聊中自动提取疑似黑话候选；二代仿真模式下 AI 也可用 <code>qq_slang_submit</code> 主动提交陌生词。候选可批量送 DSH 深度联网研究，研究结果回到控制台由你删改修正后转正；确认后的词条会写入“黑话提示词”，注入一代/二代 AI 的聊天上下文，成为 AI 可查询和使用的记忆。</div>
@@ -3422,9 +3503,45 @@ function resetRoleForm() {
   setRoleMsg('');
 }
 
+// 注入形态（2026-10-28）：人格卡平时只在首轮/压缩后整段注入，其余轮次一行「已注入」；
+// owner 私聊例外，每轮再补核心四节。改完卡能不能确认它真进了上下文，就看这一行。
+function fmtRoleTime(ts) {
+  if (!ts) return '';
+  try {
+    return new Date(Number(ts)).toLocaleString('zh-CN', { hour12: false });
+  } catch {
+    return '';
+  }
+}
+
+function renderRoleInjection(inj) {
+  const el = document.getElementById('roleInjectionNote');
+  if (!el) return;
+  if (!inj || inj.error) {
+    el.textContent = `注入形态：读不到（${(inj && inj.error) || '接口没返回'}）`;
+    return;
+  }
+  if (!inj.ownerKey) {
+    el.textContent = '注入形态：未配置 ownerQQ，私聊仍是「首轮整卡 + 之后一行」';
+    return;
+  }
+  const sections = Array.isArray(inj.coreSections) ? inj.coreSections : [];
+  const bits = [];
+  bits.push(`owner 私聊 ${inj.ownerKey} · 每轮核心 ${sections.length} 节 ${inj.coreChars} 字（${sections.join(' / ') || '未识别到节'}）`);
+  const full = `整卡 ${inj.fullChars} 字`;
+  if (inj.lastFullAt) {
+    bits.push(`${full}，上次整卡注入 ${fmtRoleTime(inj.lastFullAt)}${inj.lastFullRole && inj.lastFullRole !== inj.ownerRole ? `（那是「${inj.lastFullRole}」的卡）` : ''}${inj.lastFullMatches ? '' : ' · 卡片或会话已变，下次唤醒会重注入整段'}`);
+  } else {
+    bits.push(`${full}，还没有整卡注入记录（下次首轮唤醒会注入）`);
+  }
+  bits.push('其余会话：首轮整卡 + 之后一行');
+  el.textContent = `注入形态：${bits.join('；')}`;
+}
+
 async function refreshRoles() {
   try {
     const r = await api('/api/roles');
+    renderRoleInjection(r.injection);
     if (r.limits?.injectMaxChars) {
       roleInjectMax = Number(r.limits.injectMaxChars) || roleInjectMax;
       const input = document.getElementById('roleInjectMax');
@@ -3605,6 +3722,35 @@ async function refreshSessions() {
   } catch {}
 }
 
+// 实际生效值：把「配置文件里写了什么」和「此刻真正按什么跑」分开看。
+// 每行后面标来源：会话覆盖 / 全局 —— 免得改了半天摸不到生效的是哪一层。
+function effectiveCell(eff) {
+  const pro = (eff && eff.proactive) || {};
+  const src = pro.sources || {};
+  const badge = (name) => (src[name] === 'session' ? '<span class="pill b">会话</span>' : '<span class="pill">全局</span>');
+  const mins = (ms) => Math.max(1, Math.round((Number(ms) || 0) / 60000));
+  const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+  const hhmm = (m) => `${String(Math.floor(Number(m) / 60)).padStart(2, '0')}:${String(Number(m) % 60).padStart(2, '0')}`;
+  const winText = Array.isArray(pro.windows) && pro.windows.length
+    ? pro.windows.map((w) => {
+        const days = Array.isArray(w.days) ? w.days : [];
+        const dayText = days.length >= 7 ? '每天' : '周' + days.map((d) => WEEK[d] ?? d).join('、');
+        return `${dayText} ${hhmm(w.startMin)}–${hhmm(w.endMin)}`;
+      }).join('；')
+    : '不限时段';
+  const baseCell = `<div>人格 <code>${esc(eff.role || '-')}</code></div>`
+    + `<div><code>${esc(eff.model || '-')}</code> / ${esc(eff.reasoningEffort || '-')} `
+    + `<span class="pill">${eff.modelSource === 'session' || eff.effortSource === 'session' ? '会话覆盖' : '全局'}</span></div>`;
+  // 旧进程（未重启）没有 proactive 字段：别把 0 分钟当生效值展示。
+  if (pro.maxPerDay == null && pro.minGapMs == null) {
+    return baseCell + '<div class="meta">主动设置：当前进程还是旧版本，重启桥接后显示</div>';
+  }
+  return baseCell
+    + `<div>主动：${pro.enabled === false ? '关' : '开'} ${badge('enabled')} · 时段 ${esc(winText)}</div>`
+    + `<div>每日 ${pro.maxPerDay ?? '-'} 次（你本人 ${pro.ownerMaxPerDay ?? '-'}）${badge('maxPerDay')} · 最短间隔 ${mins(pro.minGapMs)} 分</div>`
+    + `<div>叫醒检查每 ${mins(pro.checkIntervalMinMs)}–${mins(pro.checkIntervalMaxMs)} 分 · 安静阈值 ${mins(pro.idleThresholdMs)} 分</div>`;
+}
+
 async function refreshPolicies() {
   const box = document.getElementById('policyList');
   const status = document.getElementById('policyStatus');
@@ -3625,7 +3771,7 @@ async function refreshPolicies() {
       }
     }));
     const modes = ['simulation', 'reserved2', 'closed-agent', 'reserved', 'chat'];
-    let html = '<table class="policy-table"><tr><th>会话</th><th>mode</th><th>preset</th><th>model</th><th>effort</th><th>生效值</th><th></th></tr>';
+    let html = '<table class="policy-table"><tr><th>会话</th><th>mode</th><th>preset</th><th>model</th><th>effort</th><th>实际生效（人格 / 模型 / 主动）</th><th></th></tr>';
     for (const { x, p } of rows) {
       if (!p.ok) {
         html += `<tr data-policy-key="${esc(x.key)}"><td>${esc(x.key)}</td><td colspan="6"><span class="err">${esc(p.error || '读取失败')}</span></td></tr>`;
@@ -3644,7 +3790,7 @@ async function refreshPolicies() {
         + `<td><input type="text" data-policy-preset value="${esc(pol.preset || '')}" placeholder="（默认）" style="width:120px" disabled title="按会话 preset 暂未接入建会话，仅展示"></td>`
         + `<td><input type="text" data-policy-model value="${esc(pol.model || '')}" placeholder="${esc(eff.model || '默认')}" style="width:120px"></td>`
         + `<td><select data-policy-effort>${effortOpts}</select></td>`
-        + `<td class="meta"><code>${esc(eff.model || '-')}</code> / ${esc(eff.reasoningEffort || '-')}${pol.model || pol.reasoningEffort ? ' <span class="pill b">覆盖</span>' : ''}</td>`
+        + `<td class="meta">${effectiveCell(eff)}</td>`
         + `<td><button class="small" type="button" data-policy-save>保存</button> <button class="small danger" type="button" data-policy-clear>清除</button></td>`
         + '</tr>';
     }
@@ -3762,6 +3908,7 @@ async function loadPersonaAudit() {
     '',
     '[话轮]',
     `真人话轮 ${m.turns.humanRuns} ｜ bot 话轮 ${m.turns.botRuns} ｜ 必回率 ${pct(m.turns.replyRate)} ｜ 每条真人消息 ${m.turns.repliesPerHumanMessage} 条 bot`,
+    m.turns.questions > 0 ? `明确提问 ${m.turns.questionAnswered}/${m.turns.questions} 被接住 ｜ 连续追问 ${m.turns.unansweredRepeats} 处 ｜ 没接的话轮 ${m.turns.ignoredHumanRuns}` : '',
     `最大连发 ${m.turns.maxBurst} ｜ 单条占比 ${pct(m.turns.singleReplyShare)} ｜ 严格交替 ${m.turns.strictAlternation ? '是' : '否'}`,
     '',
     '[句长]',
@@ -3769,7 +3916,8 @@ async function loadPersonaAudit() {
     `真人：均值 ${m.length.human.mean} 字 / 中位 ${m.length.human.p50} / p90 ${m.length.human.p90}`,
     '',
     '[痕迹]',
-    `工具名/链接 ${m.toolTrace.hits} 条（${pct(m.toolTrace.rate)}）｜ 重复正文 ${pct(m.repeat.dupRate)}`,
+    `工具名/链接 ${m.toolTrace.hits} 条（${pct(m.toolTrace.rate)}）｜ 重复正文 ${pct(m.repeat.dupRate)} ｜ 翻旧账 ${Number(m.memoryEcho?.hits) || 0} 句`,
+    ...(m.memoryEcho?.samples || []).map((s) => '  · ' + s),
     m.repeat.top.length ? '重复 Top：' + m.repeat.top.map((t) => `“${t.text}”×${t.count}`).join('，') : '',
     '',
     '[延迟]',
@@ -3784,7 +3932,7 @@ async function loadPersonaAudit() {
     `风格 ${m.memory.styleNotes} · 避免 ${m.memory.styleAvoid} · 例句 ${m.memory.fewshots} · 印象 ${m.memory.memberImpressions} · 关系 ${m.memory.affection} · 话题 ${m.memory.activeTopics}`,
     '',
     '[判断]',
-    ...m.verdicts.map((v) => `${v.level === 'bad' ? '🔴' : v.level === 'warn' ? '🟡' : '🟢'} ${v.text}`),
+    ...m.verdicts.map((v) => `${v.level === 'bad' ? '🔴' : v.level === 'warn' ? '🟡' : v.level === 'info' ? '⚪' : '🟢'} ${v.text}`),
   ].filter((line) => line !== '');
   report.textContent = lines.join('\n');
   chips.innerHTML = (m.verdicts || [])
@@ -4012,6 +4160,80 @@ async function sendVoiceFromConsole() {
 }
 
 // ── 二代仿真模式（reserved2）配置 ─────────────────────────────────────────
+let v2PeakConfigContext = {};
+
+function peakGroupLabel(id, c) {
+  const role = c?.roleOverrides?.['group:' + id] || '';
+  return role ? role + '（' + id + '）' : '群 ' + id;
+}
+
+function addPeakScheduleRow(id, value = {}) {
+  const box = document.getElementById('v2PeakGroups');
+  const sid = String(id ?? '').trim();
+  if (!box || !/^\d+$/.test(sid) || box.querySelector('[data-peak-group="' + sid + '"]')) return false;
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.dataset.peakGroup = sid;
+  const label = document.createElement('label');
+  label.style.flex = '1';
+  label.textContent = peakGroupLabel(sid, v2PeakConfigContext);
+  row.appendChild(label);
+  for (const [field, text] of [['peak', '高峰 %'], ['valley', '低谷 %']]) {
+    const wrap = document.createElement('label');
+    wrap.style.flex = '0 0 auto';
+    wrap.textContent = text;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = '100';
+    input.step = '0.5';
+    input.style.width = '80px';
+    input.dataset.peakField = field;
+    const n = Number(value?.[field]);
+    input.value = Number.isFinite(n) ? String(Math.round(n * 1000) / 10) : '0';
+    wrap.appendChild(input);
+    row.appendChild(wrap);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.textContent = '删除';
+  remove.dataset.peakRemove = '1';
+  remove.style.marginLeft = 'auto';
+  row.appendChild(remove);
+  box.appendChild(row);
+  return true;
+}
+
+function renderPeakScheduleRows(ps, c) {
+  v2PeakConfigContext = c || {};
+  const box = document.getElementById('v2PeakGroups');
+  if (!box) return;
+  box.innerHTML = '';
+  const groups = ps && ps.groups && typeof ps.groups === 'object' ? ps.groups : {};
+  for (const [id, value] of Object.entries(groups)) addPeakScheduleRow(id, value);
+  if (!Object.keys(groups).length) {
+    const empty = document.createElement('div');
+    empty.className = 'meta';
+    empty.textContent = '还没有群配置；在下方输入群号后点「添加群」。';
+    box.appendChild(empty);
+  }
+}
+
+function collectPeakScheduleGroups() {
+  const groups = {};
+  document.querySelectorAll('#v2PeakGroups [data-peak-group]').forEach(row => {
+    const id = String(row.dataset.peakGroup || '').trim();
+    if (!/^\d+$/.test(id)) return;
+    const peak = Number(row.querySelector('[data-peak-field="peak"]')?.value);
+    const valley = Number(row.querySelector('[data-peak-field="valley"]')?.value);
+    groups[id] = {
+      peak: Math.min(1, Math.max(0, (Number.isFinite(peak) ? peak : 0) / 100)),
+      valley: Math.min(1, Math.max(0, (Number.isFinite(valley) ? valley : 0) / 100))
+    };
+  });
+  return groups;
+}
+
 async function loadV2Config() {
   try {
     const r = await api('/api/socialV2/config');
@@ -4043,6 +4265,11 @@ async function loadV2Config() {
     document.getElementById('v2MaxWakeConfigReminders').value = w.maxWakeConfigReminders ?? 2;
     document.getElementById('v2PreSleepWaitEnabled').checked = w.preSleepWaitEnabled !== false;
     document.getElementById('v2PreSleepWaitMin').value = Number.isFinite(Number(w.preSleepWaitMs)) ? Math.round(Number(w.preSleepWaitMs) / 60000) : 5;
+    const ps = w.peakSchedule || {};
+    document.getElementById('v2PeakEnabled').checked = ps.enabled === true;
+    document.getElementById('v2PeakStart').value = ps.peak?.start || '09:00';
+    document.getElementById('v2PeakEnd').value = ps.peak?.end || '18:00';
+    renderPeakScheduleRows(ps, c);
     const s = c.send || {};
     document.getElementById('v2BurstEnabled').checked = s.burstEnabled !== false;
     document.getElementById('v2BurstMax').value = s.burstMaxMessages ?? 8;
@@ -4070,13 +4297,17 @@ async function loadV2Config() {
     document.getElementById('v2ProactiveIntervalMin').value = Math.round((pa.checkIntervalMinMs || 1800000) / 60000);
     document.getElementById('v2ProactiveIntervalMax').value = Math.round((pa.checkIntervalMaxMs || 5400000) / 60000);
     document.getElementById('v2ProactiveIdleThreshold').value = Math.round((pa.idleThresholdMs || 900000) / 60000);
-    document.getElementById('v2ProactiveProbability').value = pa.probability ?? 0.3;
     const stk = c.sticker || {};
     document.getElementById('v2StickerEnabled').checked = stk.enabled !== false;
     document.getElementById('v2StickerSyncTtlSec').value = Math.round((stk.syncTtlMs || 60000) / 1000);
     document.getElementById('v2StickerMaxList').value = stk.maxListCount ?? 100;
     document.getElementById('v2StickerPromptMax').value = stk.promptMaxStickers ?? 8;
     document.getElementById('v2StickerIncludePrompt').checked = stk.includeInPrompt !== false;
+    const stkOwnerNote = document.getElementById('v2StickerOwnerNote');
+    if (stkOwnerNote) {
+      const ownerMax = Number(stk.privateMaxStickers);
+      stkOwnerNote.textContent = `注：上面两项只影响其余会话。owner 私聊走 privateMaxStickers（当前 ${Number.isFinite(ownerMax) && ownerMax > 0 ? ownerMax : 4} 张），且不附表情品味摘要——这里改多少都不会让它多列。`;
+    }
     const stkCollect = stk.collect || {};
     document.getElementById('v2StickerCollectEnabled').checked = stkCollect.enabled !== false;
     document.getElementById('v2StickerCollectPerMin').value = stkCollect.maxPerMinute ?? 2;
@@ -4106,6 +4337,14 @@ async function saveV2Config() {
       recommendedDefaultInfinite: document.getElementById('v2RecDefaultInfinite').checked,
       preSleepWaitEnabled: document.getElementById('v2PreSleepWaitEnabled').checked,
       preSleepWaitMs: (Number.isFinite(Number(document.getElementById('v2PreSleepWaitMin').value)) && Number(document.getElementById('v2PreSleepWaitMin').value) >= 0 ? Math.round(Number(document.getElementById('v2PreSleepWaitMin').value)) : 5) * 60000,
+      peakSchedule: {
+        enabled: document.getElementById('v2PeakEnabled').checked,
+        peak: {
+          start: document.getElementById('v2PeakStart').value || '09:00',
+          end: document.getElementById('v2PeakEnd').value || '18:00'
+        },
+        groups: collectPeakScheduleGroups()
+      },
       recommendedSleepMinMs: (Math.round(Number(document.getElementById('v2RecSleepMin').value) || 5)) * 60000,
       recommendedSleepMaxMs: (Math.round(Number(document.getElementById('v2RecSleepMax').value) || 120)) * 60000,
       recommendedProbability: Number(document.getElementById('v2RecProb').value) || 0,
@@ -4150,8 +4389,7 @@ async function saveV2Config() {
       enabled: document.getElementById('v2ProactiveEnabled').checked,
       checkIntervalMinMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMin').value) || 30) * 60000,
       checkIntervalMaxMs: Math.round(Number(document.getElementById('v2ProactiveIntervalMax').value) || 90) * 60000,
-      idleThresholdMs: Math.round(Number(document.getElementById('v2ProactiveIdleThreshold').value) || 15) * 60000,
-      probability: Number(document.getElementById('v2ProactiveProbability').value) || 0
+      idleThresholdMs: Math.round(Number(document.getElementById('v2ProactiveIdleThreshold').value) || 15) * 60000
     },
     sticker: {
       enabled: document.getElementById('v2StickerEnabled').checked,
@@ -4438,7 +4676,25 @@ function formatWakeStatus(r) {
   if (Number(tr.probability) > 0) conds.push('普通消息概率 ' + Number(tr.probability));
   lines.push(`<div><b>提前唤醒条件：</b>${conds.length ? esc(conds.join('；')) : '（无）'}</div>`);
   lines.push(`<div><b>最近唤醒原因：</b>${esc(r.lastWakeReason || '-')}</div>`);
-  lines.push(`<div><b>唤醒次数：</b>${Number(wc.wakeCount) || 0}</div>`);
+  lines.push(`<div><b>唤醒次数（旧口径）：</b>${Number(wc.wakeCount) || 0}</div>`);
+  // 叫醒 ≠ 开口：叫醒只是给它一次机会，说不说由它决定（R8-B）。
+  const pro = r.proactive || {};
+  if (pro.checksToday !== undefined) {
+    lines.push(`<div><b>今天主动检查（叫醒）：</b>${Number(pro.checksToday) || 0} / ${Number(pro.maxPerDay) || 0} 次 · 还剩 ${Number(pro.remaining) || 0} 次机会</div>`);
+    lines.push(`<div><b>今天真的主动开口：</b>${Number(pro.speaksToday) || 0} 次 · 最短间隔 ${Math.max(0, Math.round((Number(pro.minGapMs) || 0) / 60000))} 分</div>`);
+    if (Array.isArray(pro.windows) && pro.windows.length) {
+      const pad = (n) => String(n).padStart(2, '0');
+      const winText = pro.windows.map((w) => {
+        const days = Array.isArray(w.days) ? w.days : [];
+        const dayText = days.length >= 7 ? '每天' : '周' + days.map((d) => '日一二三四五六'[d] ?? d).join('、');
+        return `${dayText} ${pad(Math.floor(w.startMin / 60))}:${pad(w.startMin % 60)}–${pad(Math.floor(w.endMin / 60))}:${pad(w.endMin % 60)}`;
+      }).join('；');
+      lines.push(`<div><b>允许主动时段：</b>${esc(winText)}</div>`);
+    }
+    if (pro.pendingWakeAt) {
+      lines.push(`<div><b>上次叫醒：</b>${esc(new Date(pro.pendingWakeAt).toLocaleString())}（还在等它决定说不说）</div>`);
+    }
+  }
   if (wc.confirmedAt) {
     const ago = Math.max(0, Math.round((Date.now() - wc.confirmedAt) / 60000));
     lines.push(`<div><b>配置确认：</b>${ago} 分钟前（${esc(wc.confirmedBy || 'unknown')}）</div>`);
@@ -4577,6 +4833,310 @@ async function loadV2SessionOptions() {
     sel.innerHTML = '<option value="">无法加载白名单</option>';
   }
 }
+// ── 器官与记忆（organs）页 ────────────────────────────────────────────────
+async function loadOrganSessionOptions() {
+  const sel = document.getElementById('organSessionSelect');
+  if (!sel) return;
+  const prev = sel.value;
+  try {
+    const r = await api('/api/status');
+    const groups = Array.isArray(r.allowGroups) ? r.allowGroups : [];
+    const privates = Array.isArray(r.allowPrivate) ? r.allowPrivate : [];
+    const options = [{ value: '', label: '选择白名单群/私聊…' }];
+    for (const g of groups) options.push({ value: 'group:' + g, label: '群 ' + g });
+    for (const p of privates) options.push({ value: 'private:' + p, label: '私聊 ' + p });
+    sel.innerHTML = options.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    if (prev && options.some((o) => o.value === prev)) sel.value = prev;
+    else if (privates.length) sel.value = 'private:' + privates[0];
+    if (sel.value) refreshOrgans();
+  } catch (e) {
+    sel.innerHTML = '<option value="">无法加载白名单</option>';
+  }
+}
+async function renderOrganSwitchBox(status) {
+  const box = document.getElementById('organSwitchBox');
+  if (!box) return;
+  const onoff = (v) => (v === true ? '开' : v === false ? '关' : '未设置');
+  const cfg = status.config || null;
+  const rt = status.runtime || {};
+  const rs = status.restart || {};
+  const esc2 = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const parts = [];
+  parts.push(`<b>配置值</b>（config.json → organs）：${cfg ? `器官 ${onoff(cfg.enabled)} · 影子 ${onoff(cfg.shadow)} · 预算 ${esc2(cfg.budget?.total ?? '?')} 字` : esc2(rs.error || '读不到 config.json')}`);
+  parts.push(`<b>运行值</b>（当前进程）：器官 ${onoff(rt.enabled)} · 影子 ${onoff(rt.shadow)} · 预算 ${esc2(rt.budget?.total ?? '?')} 字${rt.envOff ? ' · <b style="color:#e0af68">ORGANS_OFF=1 强制关闭</b>' : ''}`);
+  // owner 私聊另有一套预算（organs.injectOwner，2026-10-27）。只改上面的 inject，owner 私聊不动。
+  if (cfg && cfg.budgetOwner) {
+    const bo = cfg.budgetOwner;
+    parts.push(`<b style="color:#e0af68">owner 私聊另用</b> organs.injectOwner：总 ${esc2(bo.total ?? '?')} · 心绪 ${esc2(bo.heart ?? '?')} · 画像 ${esc2(bo.portrait ?? '?')} · 日记 ${esc2(bo.diary ?? '?')} · 日程 ${esc2(bo.schedule ?? '?')} 字（改上面的 inject 不影响它）`);
+  }
+  if (rs.required) parts.push('<b style="color:#e0af68">⚠️ 需重启</b>：配置已改，重启桥接进程后生效');
+  else if (rs.mismatch) parts.push(`<b style="color:#e0af68">⚠️ 不一致</b>：${esc2(rs.hint || '')}`);
+  else parts.push('<span class="meta">配置与运行一致</span>');
+  if (Array.isArray(cfg?.issues) && cfg.issues.length) {
+    parts.push(`<b>配置提示</b>：${cfg.issues.map((s) => esc2(s)).join('；')}`);
+  }
+  box.innerHTML = parts.join('<br>');
+}
+async function refreshOrgans() {
+  const sel = document.getElementById('organSessionSelect');
+  const key = sel ? sel.value : '';
+  const meta = document.getElementById('organMeta');
+  const injectionEl = document.getElementById('organInjection');
+  const statusEl = document.getElementById('organStatus');
+  const traceEl = document.getElementById('organTrace');
+  if (!key) {
+    if (injectionEl) injectionEl.textContent = '先选一个会话';
+    // 没选会话也要能看到开关状态：总开关影响的是全局，不该等选了会话才知道。
+    try {
+      const s = await api('/api/socialV2/organs/status');
+      renderOrganSwitchBox(s);
+    } catch {}
+    return;
+  }
+  try {
+    if (meta) meta.textContent = '加载中…';
+    const status = await api('/api/socialV2/organs/status?key=' + encodeURIComponent(key));
+    if (statusEl) statusEl.textContent = JSON.stringify(status.status || status, null, 2);
+    // 「配置值 / 运行值 / 需重启」：器官开关是启动时定型的，改 config.json 不重启不生效。
+    // 关着时要把只读预览入口收起来——否则预演看起来像正常，实际什么都没发生。
+    renderOrganSwitchBox(status);
+    const enabled = status.enabled !== false;
+    const settleBtn = document.getElementById('organSettlePreview');
+    if (settleBtn) {
+      settleBtn.disabled = !enabled;
+      settleBtn.title = enabled ? '' : '器官系统已关闭：预演不会有内容';
+    }
+    if (!enabled) {
+      if (injectionEl) injectionEl.textContent = '器官系统当前关闭：工具会被明确拒绝，也不会写入记忆（config.json → organs.enabled / ORGANS_OFF）。';
+      if (traceEl) traceEl.textContent = '器官系统当前关闭，不产生新事件。';
+      if (meta) meta.textContent = '器官系统已关闭';
+      return;
+    }
+    let organText = '';
+    try {
+      const preview = await api('/api/socialV2/prompt?key=' + encodeURIComponent(key));
+      const text = String(preview?.wakePromptPreview || '');
+      const start = text.indexOf('【记着的】') >= 0 ? text.indexOf('【记着的】') : text.indexOf('【你怎么看自己】');
+      const end = text.indexOf('【当前唤醒】');
+      organText = start >= 0 ? text.slice(start, end > start ? end : start + 800).trim() : '（这次没有器官内容）';
+    } catch { organText = '（预览失败）'; }
+    if (injectionEl) injectionEl.textContent = organText || '（这次没有器官内容）';
+    const dayInput = document.getElementById('organTraceDay');
+    if (dayInput && !dayInput.value) dayInput.value = new Date().toLocaleDateString('sv-SE');
+    const day = dayInput && dayInput.value ? '&day=' + encodeURIComponent(dayInput.value) : '';
+    const trace = await api('/api/socialV2/organs/trace?key=' + encodeURIComponent(key) + '&limit=120' + day);
+    const entries = trace.entries || [];
+    const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    const colorOf = (type) => ({ inject: '#7aa2f7', turn: '#9ece6a', settle: '#e0af68', tool: '#bb9af7', recall: '#2ac3de', error: '#f7768e' }[type] || '#c0caf5');
+    const labelOf = (type) => ({ inject: '注入', turn: '回合', settle: '结算', tool: '工具', recall: '召回', error: '错误' }[type] || type || '事件');
+    if (traceEl) {
+      if (!entries.length) {
+        traceEl.textContent = '今天还没有记录：它还没醒过、也没注入过器官内容。';
+      } else {
+        traceEl.innerHTML = entries.map((e) => {
+          const ts = esc(e.ts ? new Date(e.ts).toLocaleTimeString('zh-CN', { hour12: false }) : '');
+          const extra = [e.shadow ? '影子（只记录未注入）' : '', e.name || '', e.action || '', e.reason, e.chars ? `${e.chars} 字` : '', e.ms ? `${e.ms}ms` : '', e.type === 'recall' ? `「${e.query || ''}」→ ${e.count || 0} 条${Array.isArray(e.picked) && e.picked.length ? '：' + e.picked.map((p) => `${p.kind}·${p.text}`).join(' / ') : ''}` : '', e.ok === false ? '失败' : '', e.error || '']
+            .filter(Boolean).map(esc).join('  ');
+          return `<div style="color:${colorOf(e.type)}"><code style="color:#6b7280">${ts}</code>  ${esc(labelOf(e.type))}  ${extra}</div>`;
+        }).join('');
+      }
+    }
+    if (meta) meta.textContent = `${trace.day || ''} · 事件 ${entries.length} 条`;
+    await refreshOrganConsolidation(key);
+    await refreshOrganEntries(key);
+  } catch (e) {
+    if (meta) meta.textContent = '加载失败：' + (e && e.message ? e.message : e);
+  }
+}
+async function previewOrgansSettle() {
+  const sel = document.getElementById('organSessionSelect');
+  const key = sel ? sel.value : '';
+  const box = document.getElementById('organSettleBox');
+  const out = document.getElementById('organSettleText');
+  if (!key) return;
+  if (box) box.style.display = 'block';
+  if (out) out.textContent = '计算中…';
+  try {
+    const res = await api('/api/socialV2/organs/settle-preview?key=' + encodeURIComponent(key));
+    const p = res.preview || {};
+    if (p.disabled) {
+      if (out) out.textContent = p.reason || '器官系统已关闭：预演不会产生任何内容，也不会改动任何文件。';
+      return;
+    }
+    const o = p.organs || {};
+    const d = o.diary || {};
+    const s = o.schedule || {};
+    const pt = o.portrait || {};
+    const h = o.heart || {};
+    const when = p.at ? new Date(p.at).toLocaleString('zh-CN', { hour12: false }) : '下一次 4:05';
+    const lines = [`预演时间：${when}`, ''];
+    lines.push(`日记：会过期 ${d.willExpireCount || 0} 条；现存 ${d.active || 0} 条${d.alreadySettled ? '（今天已结算过，真实结算会跳过）' : ''}`);
+    for (const item of (d.willExpire || []).slice(0, 5)) lines.push(`  - [${item.tier}] ${item.title || item.text || item.id}`);
+    lines.push('');
+    lines.push(`日程：会转「错过」${s.willMissCount || 0} 条；${s.yesterday ? `昨天排了 ${s.yesterday.total} 件、做了 ${s.yesterday.done} 件` : '昨天没有记录'}${s.alreadySettled ? '（今天已结算过）' : ''}`);
+    for (const item of (s.willMiss || []).slice(0, 5)) lines.push(`  - ${String(item.at || '').slice(11, 16)} ${item.what}`);
+    lines.push('');
+    lines.push(`画像：会衰减 ${pt.willDecayCount || 0} 条，其中淡出 ${pt.willFadeCount || 0} 条${pt.alreadySettled ? '（今天已结算过）' : ''}`);
+    for (const item of (pt.willDecay || []).slice(0, 5)) lines.push(`  - ${item.fact}：${item.strengthBefore} → ${item.strengthAfter}（${item.days} 天没验证）${item.willFade ? '，会淡出' : ''}`);
+    lines.push('');
+    lines.push(`心绪：会清掉过期手札 ${h.notesToPrune || 0} 条；底色会变成 ${h.baseWouldBe ? `「${h.baseWouldBe.word}」×${h.baseWouldBe.count}` : '（没有手札，不改底色）'}；动态心情${h.dynamicCleared ? '到期会被清掉' : '保留'}`);
+    if (out) out.textContent = lines.join('\n');
+  } catch (e) {
+    if (out) out.textContent = '预演失败：' + (e && e.message ? e.message : e);
+  }
+}
+async function refreshOrganConsolidation(key) {
+  const box = document.getElementById('organConsolBox');
+  const out = document.getElementById('organConsolText');
+  if (!box || !out) return;
+  const esc3 = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  try {
+    box.style.display = 'block';
+    const res = await api('/api/socialV2/organs/consolidation?key=' + encodeURIComponent(key));
+    const days = (res.status && res.status.days) || [];
+    const lines = [`开关：${res.enabled ? '开' : '关'} · 自动写回：${res.autoApply ? '开' : '关（只出候选）'}`];
+    if (!days.length) {
+      lines.push('还没有整理记录：每天 4:00–8:00 的第一个 tick 会整理「昨天」，先生成候选、校验去重后再写回。');
+    }
+    for (const d of days.slice(-3)) {
+      lines.push('');
+      lines.push(`${d.day} · ${d.status}${d.counts ? ` · 材料 ${d.counts.total}（消息 ${d.counts.messages} / 话题 ${d.counts.topics} / 印象 ${d.counts.impressions}）` : ''}`);
+      if (d.applied) lines.push(`  写入：日记 ${d.applied.diary} / 画像 ${d.applied.portrait} / 称呼 ${d.applied.relations || 0} / 心绪 ${d.applied.heart} / 日程 ${d.applied.schedule}${d.appliedAt ? '（已应用，不会重复写）' : ''}`);
+      if (d.rejected) lines.push(`  被校验拦下：${d.rejected} 条`);
+      if (d.error) lines.push(`  错误：${esc3(d.error)}`);
+      if (d.skipReason) lines.push(`  跳过：${esc3(d.skipReason)}`);
+    }
+    const pv = res.preview;
+    if (pv && pv.candidates) {      const c = pv.candidates;
+      lines.push('');
+      lines.push(`候选（${pv.day}）· 日记 ${c.diary.length} / 画像 ${c.portrait.length} / 称呼 ${(c.relations || []).length} / 手札 ${c.heart.notes.length} / 日程 ${c.schedule.length}${pv.appliedAt ? ' · 已写回' : ''}`);
+      for (const it of c.diary) lines.push(`  [日记] ${esc3(it.text.slice(0, 90))}`);
+      for (const it of c.portrait) lines.push(`  [画像·${esc3(it.subject)}] ${esc3(it.fact)}`);
+      for (const it of (c.relations || [])) lines.push(`  [称呼·${esc3(it.subject)}] ${esc3([it.address ? `叫「${it.address}」` : '', (it.nicknames || []).length ? `也叫「${it.nicknames.join('」「')}」` : '', (it.avoid || []).length ? `别碰：${it.avoid.join('、')}` : '', (it.okay || []).length ? `可以聊：${it.okay.join('、')}` : ''].filter(Boolean).join('；'))}`);
+      for (const it of c.heart.notes) lines.push(`  [手札] ${esc3(it.text)}（${esc3(it.tag)}）`);
+      for (const it of c.schedule) lines.push(`  [日程] ${esc3(new Date(it.at).toLocaleString('zh-CN', { hour12: false }))} ${esc3(it.what)}`);
+      if (Array.isArray(pv.rejected) && pv.rejected.length) lines.push(`  候选被拒：${pv.rejected.map(esc3).join('；')}`);
+    }
+    const actions = document.getElementById('organConsolActions');
+    organConsolState = { key, day: pv?.day || '' };
+    if (actions) actions.style.display = pv && pv.status === 'preview' && !pv.appliedAt ? 'flex' : 'none';
+    out.textContent = lines.join('\n');
+  } catch (e) {
+    out.textContent = '读取失败：' + (e && e.message ? e.message : e);
+  }
+}
+let organConsolState = { key: '', day: '' };
+async function applyOrganConsolidation() {
+  const { key, day } = organConsolState;
+  if (!key) return alert('先选会话');
+  if (!confirm(`把这批候选真正写进 ${key} 的器官记忆？`)) return;
+  try {
+    const r = await api('/api/socialV2/organs/consolidation/apply', 'POST', { key, day });
+    if (r.ok === false) return alert(r.error || '写回失败');
+    await refreshOrganConsolidation(key);
+  } catch (e) { alert('写回失败：' + (e && e.message ? e.message : e)); }
+}
+async function discardOrganConsolidation() {
+  const { key, day } = organConsolState;
+  if (!key) return alert('先选会话');
+  if (!confirm('丢弃这批候选？记录会留着备查，但之后写回会拒绝；夜里重跑会生成新候选。')) return;
+  try {
+    const r = await api('/api/socialV2/organs/consolidation/discard', 'POST', { key, day });
+    if (r.ok === false) return alert(r.error || '丢弃失败');
+    await refreshOrganConsolidation(key);
+  } catch (e) { alert('丢弃失败：' + (e && e.message ? e.message : e)); }
+}
+async function refreshOrganEntries(key) {
+  const box = document.getElementById('organEditBox');
+  const out = document.getElementById('organEntriesText');
+  if (!box || !out) return;
+  box.style.display = 'block';
+  try {
+    const res = await api('/api/socialV2/organs/entries?key=' + encodeURIComponent(key));
+    if (res.enabled === false) { out.textContent = res.reason || '器官系统已关闭'; return; }
+    const lines = [];
+    for (const it of (res.diary || [])) lines.push(`[日记] ${it.id} · ${it.day || ''} · ${it.tier} · ${String(it.text || '').slice(0, 100)}`);
+    for (const it of (res.portrait || [])) lines.push(`[画像] ${it.id} · ${it.subject || '—'} · ${String(it.fact || '').slice(0, 100)}`);
+    for (const it of (res.relations || [])) lines.push(`[称呼] ${it.subject} · ${[it.address ? `叫「${it.address}」` : '', (it.nicknames || []).length ? `也叫「${it.nicknames.join('」「')}」` : '', (it.avoid || []).length ? `别碰：${it.avoid.join('、')}` : '', (it.okay || []).length ? `可以聊：${it.okay.join('、')}` : ''].filter(Boolean).join('；')}`);
+    for (const it of (res.schedule || [])) lines.push(`[日程] ${it.id} · ${String(it.at || '').slice(0, 16)} · ${it.status} · ${it.what || ''}`);
+    const h = res.heart || {};
+    lines.push(`[心绪] 认知：${String(h.cognition || '（空）').slice(0, 120)} · 手札 ${h.noteCount || 0} 条 · 底色 ${h.baseMood?.word || '—'}${h.dynamicMood?.word ? ' · 当前心情 ' + h.dynamicMood.word : ''}`);
+    out.textContent = lines.join('\n');
+  } catch (e) {
+    out.textContent = '读取失败：' + (e && e.message ? e.message : e);
+  }
+}
+async function saveOrganEntry() {
+  const key = document.getElementById('organSessionSelect')?.value || '';
+  if (!key) return alert('先选会话');
+  const kind = document.getElementById('organEditKind')?.value || 'diary';
+  const id = document.getElementById('organEditId')?.value.trim() || '';
+  const text = document.getElementById('organEditText')?.value || '';
+  if (!text.trim()) return alert('新内容不能为空');
+  const patch = kind === 'portrait' ? { fact: text } : kind === 'schedule' ? { what: text } : { text };
+  try {
+    const r = await api('/api/socialV2/organs/entry/update', 'POST', { key, kind, id, patch });
+    if (r.ok === false) return alert(r.error || '保存失败');
+    await refreshOrganEntries(key);
+  } catch (e) { alert('保存失败：' + (e && e.message ? e.message : e)); }
+}
+async function deleteOrganEntry() {
+  const key = document.getElementById('organSessionSelect')?.value || '';
+  if (!key) return alert('先选会话');
+  const kind = document.getElementById('organEditKind')?.value || 'diary';
+  const id = document.getElementById('organEditId')?.value.trim() || '';
+  if (kind === 'heart') return alert('心绪不支持删除；改认知请用「保存修改」');
+  if (!id) return alert('要填条目 id');
+  if (!confirm(`确定删除 ${kind} ${id}？`)) return;
+  try {
+    const r = await api('/api/socialV2/organs/entry/delete', 'POST', { key, kind, id });
+    if (r.ok === false) return alert(r.error || '删除失败');
+    await refreshOrganEntries(key);
+  } catch (e) { alert('删除失败：' + (e && e.message ? e.message : e)); }
+}
+function splitCsv(value) {
+  return String(value || '').split(/[,，、]/).map((v) => v.trim()).filter(Boolean);
+}
+async function saveOrganRelation() {
+  const key = document.getElementById('organSessionSelect')?.value || '';
+  if (!key) return alert('先选会话');
+  const subject = document.getElementById('organRelSubject')?.value.trim() || '';
+  if (!subject) return alert('要填称呼谁（subject）');
+  const patch = {
+    address: document.getElementById('organRelAddress')?.value.trim() || '',
+    nicknames: splitCsv(document.getElementById('organRelNicknames')?.value),
+    avoid: splitCsv(document.getElementById('organRelAvoid')?.value),
+    okay: splitCsv(document.getElementById('organRelOkay')?.value),
+  };
+  try {
+    const r = await api('/api/socialV2/organs/entry/update', 'POST', { key, kind: 'relation', id: subject, patch });
+    if (r.ok === false) return alert(r.error || '保存失败');
+    await refreshOrganEntries(key);
+  } catch (e) { alert('保存失败：' + (e && e.message ? e.message : e)); }
+}
+async function deleteOrganRelation() {
+  const key = document.getElementById('organSessionSelect')?.value || '';
+  if (!key) return alert('先选会话');
+  const subject = document.getElementById('organRelSubject')?.value.trim() || '';
+  if (!subject) return alert('要填称呼谁（subject）');
+  if (!confirm(`确定删除「${subject}」的称呼与边界？`)) return;
+  try {
+    const r = await api('/api/socialV2/organs/entry/delete', 'POST', { key, kind: 'relation', id: subject });
+    if (r.ok === false) return alert(r.error || '删除失败');
+    await refreshOrganEntries(key);
+  } catch (e) { alert('删除失败：' + (e && e.message ? e.message : e)); }
+}
+document.getElementById('organRefresh')?.addEventListener('click', () => { loadOrganSessionOptions(); refreshOrgans(); });
+document.getElementById('organRelSave')?.addEventListener('click', saveOrganRelation);
+document.getElementById('organRelDelete')?.addEventListener('click', deleteOrganRelation);
+document.getElementById('organSettlePreview')?.addEventListener('click', previewOrgansSettle);
+document.getElementById('organEditSave')?.addEventListener('click', saveOrganEntry);
+document.getElementById('organEditDelete')?.addEventListener('click', deleteOrganEntry);
+document.getElementById('organConsolApply')?.addEventListener('click', applyOrganConsolidation);
+document.getElementById('organConsolDiscard')?.addEventListener('click', discardOrganConsolidation);
+document.getElementById('organEntriesRefresh')?.addEventListener('click', () => refreshOrganEntries(document.getElementById('organSessionSelect')?.value || ''));
+document.getElementById('organSessionSelect')?.addEventListener('change', refreshOrgans);
+document.getElementById('organTraceDay')?.addEventListener('change', refreshOrgans);
 document.getElementById('v2SessionRefresh').addEventListener('click', loadV2SessionOptions);
 document.getElementById('v2SessionSelect').addEventListener('change', (ev) => {
   const key = ev.target.value;
@@ -4589,6 +5149,20 @@ document.getElementById('v2SessionSelect').addEventListener('change', (ev) => {
 
 document.getElementById('v2ConfigSave').addEventListener('click', saveV2Config);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2Config);
+document.getElementById('v2PeakAddGroupBtn')?.addEventListener('click', () => {
+  const input = document.getElementById('v2PeakAddGroupId');
+  const id = String(input?.value || '').trim();
+  if (!/^\d+$/.test(id)) {
+    if (input) input.focus();
+    return;
+  }
+  if (addPeakScheduleRow(id, { peak: 0.1, valley: 0.1 }) && input) input.value = '';
+});
+document.getElementById('v2PeakGroups')?.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-peak-remove]');
+  if (!button) return;
+  button.closest('[data-peak-group]')?.remove();
+});
 document.getElementById('voiceRefreshBtn').addEventListener('click', () => loadVoiceLibrary(true));
 document.getElementById('voiceSendBtn').addEventListener('click', sendVoiceFromConsole);
 async function refreshV2Activity() {
@@ -5184,6 +5758,7 @@ const consolePages = {
   sessions: ['会话与审批', '让每一段对话，都有迹可循。', '查看 QQ 与 DSH 的会话映射，以及等待你回复的审批和提问。'],
   persona: ['人格与角色', '给你的伙伴，一点独特个性。', '选择已有角色，或用自己的语言写下新的性格与表达方式。'],
   'social-v2': ['二代仿真', '自主参与，恰到好处。', '管理 AI 的工具、唤醒与发言节奏。展开需要调整的分组，修改后保存参数。'],
+  organs: ['器官与记忆', '它记得什么，心里在想什么。', '看日记、日程、画像、心绪与每日结算记录，以及每次醒来往提示词里注入了什么。'],
   'social-v1': ['一代仿真', '为自然对话，设定合适的节奏。', '调整参与概率、活跃周期和分条发送；所有配置项完整保留。'],
   slang: ['黑话词库', '读懂群聊里的，言外之意。', '从候选到确认，让 AI 逐渐熟悉大家的表达习惯。'],
   usage: ['令牌与花费', '每一次思考，都算得清楚。', '实时查看 AI 的 token 消耗与花费，可下钻到每个群、每个好友、每一轮对话。'],
@@ -5227,6 +5802,7 @@ function setConsolePage(page, { updateHash = true, focus = false, target = '' } 
   if (page === 'social-v2' && typeof loadVoiceLibrary === 'function') loadVoiceLibrary();
   // 黑话列表不再 3 秒轮询：进页立刻拉一次最新的，之后按低频补。
   if (page === 'slang' && typeof refreshSlang === 'function') refreshSlang();
+  if (page === 'organs' && typeof refreshOrgans === 'function') { loadOrganSessionOptions(); refreshOrgans(); }
   // 链路健康、桥接健康与运行日志：进页即取一次，之后按低频补。
   if (page === 'overview' && typeof refreshChain === 'function') refreshChain();
   if (page === 'overview' && typeof refreshHealth === 'function') refreshHealth();

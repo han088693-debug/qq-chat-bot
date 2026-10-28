@@ -36,6 +36,21 @@ import * as diaryLib from '../src/diary-lib.js';
 import * as holidays from '../src/holidays.js';
 import * as crossMemory from '../src/cross-memory-lib.js';
 import * as styleLearner from '../src/style-learner.js';
+// 器官系统（2026-10-24 接入）：bridge.js 顶层 `import { createOrganSystem } from './organs/index.mjs'`
+// 会被下面的「去 import」逻辑删掉，所以必须像其它模块一样显式注入 VM。漏注入时整个 harness
+// 在 main() 里就抛 `createOrganSystem is not defined`，所有回归一并红掉。
+import * as organsModule from '../src/organs/index.mjs';
+// 主动机会时段计划（2026-10-24）：bridge.js 从 './proactive-plan.mjs' 导入
+// parseProactiveWindows/isInProactiveWindow/planProactiveDelay，同样要去 import 后手动注入。
+import * as proactivePlan from '../src/proactive-plan.mjs';
+// 器官配置归一化（2026-10-24 R2）：bridge.js 也从 './organs/config.mjs' 单独导入
+// normalizeOrganConfig；index.mjs 不转出它，所以必须再展开一份。
+import * as organsConfig from '../src/organs/config.mjs';
+// 群聊峰谷唤醒（2026-10-26）：bridge.js 顶层从 './wake-peak.js' 以别名导入三个函数
+// （hasPeakScheduleProbabilityV2 / normalizePeakScheduleV2 / peakScheduleProbabilityV2），
+// 去 import 后别名同样消失 ⇒ 必须显式注入。漏注入时 mark-read / 唤醒路径在 VM 里抛
+// `hasPeakScheduleProbabilityV2 is not defined`，表现为 500。
+import * as wakePeak from '../src/wake-peak.js';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -137,7 +152,7 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     sendToQQ, sendStickerV2, handleIncoming, startConsoleServer, cfg, state, api, promptQueues,
     getSocialV2State, appendSocialV2Message, recordSentMessagesV2,
     buildWakePromptV2, buildWakeSnapshotV2, sendWakePromptV2, evaluateWakeTriggerV2, socialV2,
-    formatCrossMemoryV2,
+    formatCrossMemoryV2, crossMemoryConfig,
     refreshMode, modeAllowed, trackTurnEvent, replayPendingWakeReasonsV2,
     collectors, setupSleepTimerV2, pumpMux, handlePokeNotice,
     getInitialPrompt, setInitialPrompt, loadInitialPrompts, formatInitialPromptV2,
@@ -163,6 +178,17 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     setReady(value) { dshReady = value; },
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
     resetEpoch() { sessionEpoch++; },
+    // 器官系统实例与「日程到点」这条链：R3 要验证「确认后才标已提醒 / 繁忙与限频不丢 /
+    // 重启按原 ID 补投 / 超窗转待评估 / 结果未知先找证据」，必须能直接驱动并注入可控时钟。
+    organs, runOrganDueTick, deliverScheduleDueFor, scheduleDueAllowedNow, scheduleDueHasEvidence,
+    // 回合收尾的附加回调隔离（R9）：直接验「同步抛/异步 reject 都只记日志、不外溢」。
+    runTurnEndHook,
+    // 空闲上下文检查（R5）：要能确认「回合结束时没到空闲门槛会登记检查」，而不是一走了之。
+    // 三个实现都在控制台闭包里，只能经 main 的前向引用转一手。
+    maybeCompactIdleContextV2: (...args) => compactIdleContextForTurnEnd?.(...args),
+    scheduleIdleContextCheck: (...args) => scheduleIdleContextCheckRef?.(...args),
+    compactContextV2: (...args) => compactIdleContextCheckNowRef?.(...args),
+    idleCompactRetryTimers,
   };
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
@@ -188,7 +214,15 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     }),
     ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...roleCard,
     ...wakeRoleCard, ...wakeExtras, ...outgoingFilter, ...personaAudit,
-    ...reminders, ...diaryLib, ...holidays, ...styleLearner, ...crossMemory,
+    ...reminders, ...diaryLib, ...holidays, ...styleLearner, ...crossMemory, ...organsModule,
+    ...proactivePlan, ...organsConfig,
+    // wake-peak 的三个别名导入（bridge.js:32-34），展开模块拿不到别名。
+    hasPeakScheduleProbabilityV2: wakePeak.hasScheduleProbabilityForGroup,
+    normalizePeakScheduleV2: wakePeak.normalizePeakSchedule,
+    peakScheduleProbabilityV2: wakePeak.scheduleProbabilityForGroup,
+    // bridge.js 里是 `isValidDay as isValidDayKey` 别名导入，展开模块拿不到别名。
+    isValidDayKey: diaryLib.isValidDay,
+    // bridge.js 用 `displayName as crossDisplayName` 别名导入，展开模块拿不到别名。
     crossDisplayName: crossMemory.displayName,
     // bridge.js 顶层有 `const execFileAsync = promisify(execFile)`（图片降采样用），
     // 测试里不该真的 spawn ffmpeg：桩成"什么都不产出"，prepareImageForModel 会走失败回退分支。

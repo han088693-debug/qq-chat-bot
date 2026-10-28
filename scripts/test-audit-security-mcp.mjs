@@ -74,8 +74,12 @@ test('empty searches are rejected without calling the transport', async () => {
 /**
  * 用假 transport 加载 mcp-snowluma-safe.js，拿到它的工具回调。
  * 只需要把 fetch（桥接 API / OneBot HTTP）、http（长轮询）、McpServer、zod、两个本地纯模块塞进上下文。
+ *
+ * 2026-10-26：模块尾部新增了顶层 `await registerQqagentSkills(...)`（ESM），vm 按脚本执行会直接
+ * `SyntaxError: await is only valid in async functions`。这里把整段源码包进 async IIFE，并把
+ * 技能注册替换成空实现——本测试只覆盖 QQ 读写/水位工具，技能注册由 test-mcp-servers 覆盖。
  */
-function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
+async function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
   const tools = new Map();
   // vm 里没有 ESM 的 import.meta，把模块顶部的 __dirname 推导整段替换成固定值。
   const source = fs.readFileSync(new URL('../src/mcp-snowluma-safe.js', import.meta.url), 'utf8')
@@ -95,7 +99,7 @@ function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
       return fs.readFileSync(file, ...args);
     },
   };
-  vm.runInNewContext(source, {
+  await vm.runInNewContext(`(async () => {\n${source}\n})()`, {
     McpServer,
     StdioServerTransport: class {},
     z,
@@ -111,6 +115,7 @@ function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
     Buffer,
     path,
     fs: fixtureFs,
+    registerQqagentSkills: async () => {},
     SENSITIVE_RE: { test: () => false },
     serializeModelData: (value) => JSON.stringify(value),
   });
@@ -146,7 +151,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
       return req;
     }
   };
-  const callTool = loadSnowlumaTools(
+  const callTool = await loadSnowlumaTools(
     async () => { assert.fail('wait 不得再走 fetch（会被 undici 的 300s headersTimeout 掐断）'); },
     null,
     fakeHttp
@@ -166,7 +171,7 @@ test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', asy
 // "[object Object]"（r3 的已知未修项里就有一条线上记录：qq_wait_for_messages 报
 // `error: "\"Error: [object Object]\""`）。必须序列化成可读文本。
 test('object-shaped bridge errors are rendered readably, not as [object Object]', async () => {
-  const callTool = loadSnowlumaTools(async () => Response.json(
+  const callTool = await loadSnowlumaTools(async () => Response.json(
     { ok: false, error: { code: 'send/rejected', message: '消息含敏感信息，已阻止发送' } },
     { status: 200 },
   ));
@@ -181,7 +186,7 @@ test('object-shaped bridge errors are rendered readably, not as [object Object]'
 // agentApi 若不检查 body.ok，就会把「被拦截」当成「发送成功」报给模型 ——
 // 模型据此认为消息已发出，既不再重试也不告诉用户，是典型的静默错误。
 test('a bridge 200 with ok:false is reported to the model as a failure', async () => {
-  const callTool = loadSnowlumaTools(async () => Response.json(
+  const callTool = await loadSnowlumaTools(async () => Response.json(
     { ok: false, error: '消息含敏感信息，已阻止发送' },
     { status: 200 },
   ));
@@ -199,12 +204,12 @@ test('legacy read tools fail closed unless the bridge reports closed-agent', asy
     { mode: 'reserved2' }, { mode: 'chat' }, { mode: 'reserved' },
     {},                       // 无 mode 字段（桥接对 agent 流量返回的最小状态）
   ]) {
-    const callTool = loadSnowlumaTools(async () => Response.json(status));
+    const callTool = await loadSnowlumaTools(async () => Response.json(status));
     const result = await callTool('qq_list_groups', {});
     assert.equal(result.isError, true, `mode=${status.mode ?? '(缺失)'} 时旧只读工具必须拒绝`);
   }
   // 只有确认是 closed-agent 才放行
-  const callTool = loadSnowlumaTools(async (url) => {
+  const callTool = await loadSnowlumaTools(async (url) => {
     if (String(url).includes('/api/status')) return Response.json({ mode: 'closed-agent' });
     return Response.json({ status: 'ok', retcode: 0, data: [{ group_id: 456, group_name: 'fixture' }] });
   });
@@ -216,7 +221,7 @@ test('denied legacy group reads never reveal the group allowlist', async () => {
   const fixtureConfig = { allow: { groups: ['111111', '222222'] } };
   for (const mode of ['reserved2', 'closed-agent']) {
     const calls = [];
-    const callTool = loadSnowlumaTools(async (url) => {
+    const callTool = await loadSnowlumaTools(async (url) => {
       calls.push(String(url));
       if (String(url).includes('/api/status')) return Response.json({ mode });
       assert.fail('denied group read must not call OneBot');

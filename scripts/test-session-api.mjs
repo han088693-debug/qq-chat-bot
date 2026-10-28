@@ -4,8 +4,8 @@ import http from 'node:http';
 import { test } from 'node:test';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
 
-async function fixture(run) {
-  const h = await bridgeHarness();
+async function fixture(run, config = {}) {
+  const h = await bridgeHarness({ config });
   h.setMode('reserved2');
   const owner = h.getSocialV2State('private:123');
   const group = h.getSocialV2State('group:456');
@@ -39,8 +39,19 @@ async function fixture(run) {
   }
 }
 
-test('diary HTTP routes derive scope from the token and reject stale access', () =>
+for (const organsEnabled of [false, true]) {
+test(`diary HTTP routes derive scope from the token and reject stale access (organs=${organsEnabled})`, () =>
   fixture(async ({ h, request, ownerToken, groupToken }) => {
+    const diaryText = (body) => {
+      if (organsEnabled) {
+        assert.ok(Array.isArray(body.lines));
+        assert.equal(body.count, 1);
+        return body.lines.join('\n');
+      }
+      assert.ok(Array.isArray(body.entries));
+      assert.equal(body.entries.length, 1);
+      return body.entries[0].text;
+    };
     const first = await request('/api/socialV2/diary/write', {
       method: 'POST', token: ownerToken, agent: true,
       body: { text: 'owner fixture note', key: 'group:456' },
@@ -56,11 +67,13 @@ test('diary HTTP routes derive scope from the token and reject stale access', ()
     const own = await request('/api/socialV2/diary/read?key=group:456', { token: ownerToken, agent: true });
     assert.equal(own.status, 200);
     assert.equal(own.body.key, 'private:123');
-    assert.match(own.body.entries[0].text, /owner fixture note/);
-    assert.doesNotMatch(own.body.entries[0].text, /group fixture note/);
+    assert.match(diaryText(own.body), /owner fixture note/);
+    assert.doesNotMatch(diaryText(own.body), /group fixture note/);
     const other = await request('/api/socialV2/diary/read', { token: groupToken, agent: true });
-    assert.match(other.body.entries[0].text, /group fixture note/);
-    assert.doesNotMatch(other.body.entries[0].text, /owner fixture note/);
+    assert.equal(other.status, 200);
+    assert.equal(other.body.key, 'group:456');
+    assert.match(diaryText(other.body), /group fixture note/);
+    assert.doesNotMatch(diaryText(other.body), /owner fixture note/);
 
     for (const headers of [{}, { agent: true }, { token: 'invalid-fixture', agent: true }]) {
       assert.equal((await request('/api/socialV2/diary/read', headers)).status, 403);
@@ -70,7 +83,8 @@ test('diary HTTP routes derive scope from the token and reject stale access', ()
     h.setMode('chat');
     assert.equal((await request('/api/socialV2/diary/read', { token: ownerToken, agent: true })).status, 403);
     assert.equal(h.calls.sent.length, 0);
-  }));
+  }, { organs: { enabled: organsEnabled } }));
+}
 
 test('new administrative routes cannot be reached by a QQ agent', () =>
   fixture(async ({ h, request, ownerToken }) => {
