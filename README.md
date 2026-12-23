@@ -147,4 +147,6 @@ npm run test:patrol
 - [发布与验证说明](docs/RELEASE_REVIEW.md)
 - [第三方组件说明](THIRD_PARTY_NOTICES.md)
 
-桥接主体保留上游 [LICENSE](LICENSE) 中的 MIT 许可与版权声明。第三方软件适用各自条款，不能因为桥接代码使用 MIT，就推定其依赖和素材也可以任意再分发。
+han088693-debug 享有版权的原创代码、改动和文档采用 [MIT + NO CLAUDE（MITNC-1.0）](LICENSE)。此前发布的版本保留原有授权。
+
+上游 qq-bridge 代码沿用 MIT 许可，版权声明和许可原文保留在 [LICENSE](LICENSE) 中。AI Companion Kit、jsQR 等第三方组件沿用[各自的许可](THIRD_PARTY_NOTICES.md)。

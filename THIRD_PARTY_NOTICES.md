@@ -53,7 +53,7 @@ iPhone 教程使用 [ucsandman/SideTap](https://github.com/ucsandman/SideTap) �
 
 ## jsQR
 
-打赏二维码模块包含 [cozmo/jsQR](https://github.com/cozmo/jsQR) 的解码器，使用 Apache License 2.0。原许可全文逐字节保存在 [src/topup-qr/vendor/LICENSE.jsQR](src/topup-qr/vendor/LICENSE.jsQR)，不以本项目根目录的 MIT 许可替代。
+打赏二维码模块包含 [cozmo/jsQR](https://github.com/cozmo/jsQR) 的解码器，使用 Apache License 2.0。原许可全文逐字节保存在 [src/topup-qr/vendor/LICENSE.jsQR](src/topup-qr/vendor/LICENSE.jsQR)，本仓库的 MITNC-1.0 条款不适用于该解码器。
 
 2026-10-28 从官方仓库核对版本 1.4.0：提交 [34d8eec1ec5d85496f3948ff02fcfe6406f89d81](https://github.com/cozmo/jsQR/commit/34d8eec1ec5d85496f3948ff02fcfe6406f89d81) 的 package.json 声明版本 1.4.0 和 Apache-2.0。该提交的 [dist/jsQR.js](https://github.com/cozmo/jsQR/blob/34d8eec1ec5d85496f3948ff02fcfe6406f89d81/dist/jsQR.js) 与本仓库 src/topup-qr/vendor/jsQR.cjs 逐字节相同（256885 字节）；仅文件名后缀改为 .cjs 以适配本仓库的 ESM 配置，解码器内容未修改。
 
